@@ -14,41 +14,53 @@
 package org.shredzone.acme4j;
 
 import static java.util.Collections.unmodifiableList;
+import static java.util.Objects.requireNonNull;
+import static java.util.stream.Collectors.toList;
+import static java.util.stream.Collectors.toUnmodifiableList;
+import static org.shredzone.acme4j.toolbox.AcmeUtils.getRenewalUniqueIdentifier;
 
 import java.io.IOException;
+import java.io.Serial;
 import java.io.Writer;
+import java.net.MalformedURLException;
+import java.net.URI;
 import java.net.URL;
 import java.security.KeyPair;
+import java.security.Principal;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
-import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Collection;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Optional;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
-import org.shredzone.acme4j.connector.Connection;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.shredzone.acme4j.connector.Resource;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeLazyLoadingException;
+import org.shredzone.acme4j.exception.AcmeNotSupportedException;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 import org.shredzone.acme4j.toolbox.AcmeUtils;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
+import org.shredzone.acme4j.toolbox.JoseUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Represents a certificate and its certificate chain.
+ * Represents an issued certificate and its certificate chain.
  * <p>
- * Note that a certificate is immutable once it is issued. For renewal, a new certificate
- * must be ordered.
+ * A certificate is immutable once it is issued. For renewal, a new certificate must be
+ * ordered.
  */
 public class Certificate extends AcmeResource {
+    @Serial
     private static final long serialVersionUID = 7381527770159084201L;
     private static final Logger LOG = LoggerFactory.getLogger(Certificate.class);
 
-    private @Nullable ArrayList<X509Certificate> certChain;
-    private @Nullable ArrayList<URL> alternates;
+    private @Nullable List<X509Certificate> certChain;
+    private @Nullable Collection<URL> alternates;
+    private transient @Nullable RenewalInfo renewalInfo = null;
+    private transient @Nullable List<Certificate> alternateCerts = null;
 
     protected Certificate(Login login, URL certUrl) {
         super(login, certUrl);
@@ -57,20 +69,20 @@ public class Certificate extends AcmeResource {
     /**
      * Downloads the certificate chain.
      * <p>
-     * The certificate is downloaded lazily by the other methods. So usually there is no
-     * need to invoke this method, unless the download is to be enforced. If the
-     * certificate has been downloaded already, nothing will happen.
+     * The certificate is downloaded lazily by the other methods. Usually there is no need
+     * to invoke this method, unless the download is to be enforced. If the certificate
+     * has been downloaded already, nothing will happen.
      *
      * @throws AcmeException
-     *             if the certificate could not be downloaded
+     *         if the certificate could not be downloaded
      */
     public void download() throws AcmeException {
         if (certChain == null) {
             LOG.debug("download");
-            try (Connection conn = getSession().connect()) {
+            try (var conn = getSession().connect()) {
                 conn.sendCertificateRequest(getLocation(), getLogin());
-                alternates = new ArrayList<>(conn.getLinks("alternate"));
-                certChain = new ArrayList<>(conn.readCertificates());
+                alternates = conn.getLinks("alternate");
+                certChain = conn.readCertificates();
             }
         }
     }
@@ -82,7 +94,7 @@ public class Certificate extends AcmeResource {
      */
     public X509Certificate getCertificate() {
         lazyDownload();
-        return certChain.get(0);
+        return requireNonNull(certChain).get(0);
     }
 
     /**
@@ -94,7 +106,7 @@ public class Certificate extends AcmeResource {
      */
     public List<X509Certificate> getCertificateChain() {
         lazyDownload();
-        return unmodifiableList(certChain);
+        return unmodifiableList(requireNonNull(certChain));
     }
 
     /**
@@ -104,11 +116,7 @@ public class Certificate extends AcmeResource {
      */
     public List<URL> getAlternates() {
         lazyDownload();
-        if (alternates != null) {
-            return unmodifiableList(alternates);
-        } else {
-            return Collections.emptyList();
-        }
+        return requireNonNull(alternates).stream().collect(toUnmodifiableList());
     }
 
     /**
@@ -118,27 +126,119 @@ public class Certificate extends AcmeResource {
      * @since 2.11
      */
     public List<Certificate> getAlternateCertificates() {
-        Login login = getLogin();
-        return getAlternates().stream()
-                .map(login::bindCertificate)
-                .collect(Collectors.toList());
+        if (alternateCerts == null) {
+            var login = getLogin();
+            alternateCerts = getAlternates().stream()
+                    .map(login::bindCertificate)
+                    .collect(toList());
+        }
+        return unmodifiableList(alternateCerts);
+    }
+
+    /**
+     * Checks if this certificate was issued by the given issuer name.
+     *
+     * @param issuer
+     *         Issuer name to check against, case-sensitive
+     * @return {@code true} if this issuer name was found in the certificate chain as
+     * issuer, {@code false} otherwise.
+     * @since 3.0.0
+     */
+    public boolean isIssuedBy(String issuer) {
+        var issuerCn = "CN=" + issuer;
+        return getCertificateChain().stream()
+                .map(X509Certificate::getIssuerX500Principal)
+                .map(Principal::getName)
+                .anyMatch(issuerCn::equals);
+    }
+
+    /**
+     * Finds a {@link Certificate} that was issued by the given issuer name.
+     *
+     * @param issuer
+     *         Issuer name to check against, case-sensitive
+     * @return Certificate that was issued by that issuer, or {@code empty} if there was
+     * none. The returned {@link Certificate} may be this instance, or one of the
+     * {@link #getAlternateCertificates()} instances. If multiple certificates are issued
+     * by that issuer, the first one that was found is returned.
+     * @since 3.0.0
+     */
+    public Optional<Certificate> findCertificate(String issuer) {
+        if (isIssuedBy(issuer)) {
+            return Optional.of(this);
+        }
+        return getAlternateCertificates().stream()
+                .filter(c -> c.isIssuedBy(issuer))
+                .findFirst();
     }
 
     /**
      * Writes the certificate to the given writer. It is written in PEM format, with the
-     * end-entity cert coming first, followed by the intermediate ceritificates.
+     * end-entity cert coming first, followed by the intermediate certificates.
      *
      * @param out
      *            {@link Writer} to write to. The writer is not closed after use.
      */
     public void writeCertificate(Writer out) throws IOException {
         try {
-            for (X509Certificate cert : getCertificateChain()) {
+            for (var cert : getCertificateChain()) {
                 AcmeUtils.writeToPem(cert.getEncoded(), AcmeUtils.PemLabel.CERTIFICATE, out);
             }
         } catch (CertificateEncodingException ex) {
             throw new IOException("Encoding error", ex);
         }
+    }
+
+    /**
+     * Returns the location of the certificate's RenewalInfo. Empty if the CA does not
+     * provide this information.
+     *
+     * @since 3.0.0
+     */
+    public Optional<URL> getRenewalInfoLocation() {
+        try {
+            return getSession().resourceUrlOptional(Resource.RENEWAL_INFO)
+                    .map(baseUrl -> {
+                        try {
+                            var url = baseUrl.toExternalForm();
+                            if (!url.endsWith("/")) {
+                                url += '/';
+                            }
+                            url += getRenewalUniqueIdentifier(getCertificate());
+                            return URI.create(url).toURL();
+                        } catch (MalformedURLException ex) {
+                            throw new AcmeProtocolException("Invalid RenewalInfo URL", ex);
+                        }
+                    });
+        } catch (AcmeException ex) {
+            throw new AcmeLazyLoadingException(this, ex);
+        }
+    }
+
+    /**
+     * Returns {@code true} if the CA provides renewal information.
+     *
+     * @since 3.0.0
+     */
+    public boolean hasRenewalInfo() {
+        return getRenewalInfoLocation().isPresent();
+    }
+
+    /**
+     * Reads the RenewalInfo for this certificate.
+     *
+     * @return The {@link RenewalInfo} of this certificate.
+     * @throws AcmeNotSupportedException if the CA does not support renewal information.
+     * @since 3.0.0
+     */
+    @SuppressFBWarnings("EI_EXPOSE_REP")   // behavior is intended
+    public RenewalInfo getRenewalInfo() {
+        if (renewalInfo == null) {
+            renewalInfo = getRenewalInfoLocation()
+                    .map(getLogin()::bindRenewalInfo)
+                    .orElseThrow(() -> new AcmeNotSupportedException("renewal-info"));
+        }
+        return renewalInfo;
     }
 
     /**
@@ -155,35 +255,40 @@ public class Certificate extends AcmeResource {
      *            {@link RevocationReason} stating the reason of the revocation that is
      *            used when generating OCSP responses and CRLs. {@code null} to give no
      *            reason.
+     * @see #revoke(Login, X509Certificate, RevocationReason)
+     * @see #revoke(Session, KeyPair, X509Certificate, RevocationReason)
      */
     public void revoke(@Nullable RevocationReason reason) throws AcmeException {
         revoke(getLogin(), getCertificate(), reason);
     }
 
     /**
-     * Revoke a certificate. This call is meant to be used for revoking certificates if
-     * only the account's key pair and the certificate itself is available.
+     * Revoke a certificate.
+     * <p>
+     * Use this method if the certificate's location is unknown, so you cannot regenerate
+     * a {@link Certificate} instance. This method requires a {@link Login} to your
+     * account and the issued certificate.
      *
      * @param login
-     *            {@link Login} to the account
+     *         {@link Login} to the account
      * @param cert
-     *            The {@link X509Certificate} to be revoked
+     *         The {@link X509Certificate} to be revoked
      * @param reason
-     *            {@link RevocationReason} stating the reason of the revocation that is
-     *            used when generating OCSP responses and CRLs. {@code null} to give no
-     *            reason.
+     *         {@link RevocationReason} stating the reason of the revocation that is used
+     *         when generating OCSP responses and CRLs. {@code null} to give no reason.
+     * @see #revoke(Session, KeyPair, X509Certificate, RevocationReason)
      * @since 2.6
      */
     public static void revoke(Login login, X509Certificate cert, @Nullable RevocationReason reason)
                 throws AcmeException {
         LOG.debug("revoke");
 
-        Session session = login.getSession();
+        var session = login.getSession();
 
-        URL resUrl = session.resourceUrl(Resource.REVOKE_CERT);
+        var resUrl = session.resourceUrl(Resource.REVOKE_CERT);
 
-        try (Connection conn = session.connect()) {
-            JSONBuilder claims = new JSONBuilder();
+        try (var conn = session.connect()) {
+            var claims = new JSONBuilder();
             claims.putBase64("certificate", cert.getEncoded());
             if (reason != null) {
                 claims.put("reason", reason.getReasonCode());
@@ -196,34 +301,39 @@ public class Certificate extends AcmeResource {
     }
 
     /**
-     * Revoke a certificate. This call is meant to be used for revoking certificates if
-     * the account's key pair was lost.
+     * Revoke a certificate.
+     * <p>
+     * Use this method if the key pair of your account was lost (so you are unable to
+     * login into your account), but you still have the key pair of the affected domain
+     * and the issued certificate.
      *
      * @param session
-     *            {@link Session} connected to the ACME server
+     *         {@link Session} connected to the ACME server
      * @param domainKeyPair
-     *            Key pair the CSR was signed with
+     *         Key pair the CSR was signed with
      * @param cert
-     *            The {@link X509Certificate} to be revoked
+     *         The {@link X509Certificate} to be revoked
      * @param reason
-     *            {@link RevocationReason} stating the reason of the revocation that is
-     *            used when generating OCSP responses and CRLs. {@code null} to give no
-     *            reason.
+     *         {@link RevocationReason} stating the reason of the revocation that is used
+     *         when generating OCSP responses and CRLs. {@code null} to give no reason.
+     * @see #revoke(Login, X509Certificate, RevocationReason)
      */
     public static void revoke(Session session, KeyPair domainKeyPair, X509Certificate cert,
             @Nullable RevocationReason reason) throws AcmeException {
         LOG.debug("revoke using the domain key pair");
 
-        URL resUrl = session.resourceUrl(Resource.REVOKE_CERT);
+        var resUrl = session.resourceUrl(Resource.REVOKE_CERT);
 
-        try (Connection conn = session.connect()) {
-            JSONBuilder claims = new JSONBuilder();
+        try (var conn = session.connect()) {
+            var claims = new JSONBuilder();
             claims.putBase64("certificate", cert.getEncoded());
             if (reason != null) {
                 claims.put("reason", reason.getReasonCode());
             }
 
-            conn.sendSignedRequest(resUrl, claims, session, domainKeyPair);
+            conn.sendSignedRequest(resUrl, claims, session, (url, payload, nonce) ->
+                    JoseUtils.createJoseRequest(url, domainKeyPair, payload, nonce, null));
+
         } catch (CertificateEncodingException ex) {
             throw new AcmeProtocolException("Invalid certificate", ex);
         }

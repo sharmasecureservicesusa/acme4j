@@ -13,8 +13,8 @@
  */
 package org.shredzone.acme4j.smime.email;
 
-import javax.mail.Message;
-import javax.mail.MessagingException;
+import jakarta.mail.Message;
+import jakarta.mail.MessagingException;
 
 /**
  * A generator for the response body to be set to the {@link Message}.
@@ -40,7 +40,7 @@ public interface ResponseBodyGenerator {
     /**
      * The content-type of the response body: {@value #RESPONSE_BODY_TYPE}
      */
-    public static final String RESPONSE_BODY_TYPE = "text/plain";
+    String RESPONSE_BODY_TYPE = "text/plain";
 
     /**
      * Sets the content of the {@link Message}.

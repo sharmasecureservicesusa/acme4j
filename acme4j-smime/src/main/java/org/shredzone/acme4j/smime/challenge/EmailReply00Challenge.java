@@ -16,9 +16,10 @@ package org.shredzone.acme4j.smime.challenge;
 import static org.shredzone.acme4j.toolbox.AcmeUtils.base64UrlEncode;
 import static org.shredzone.acme4j.toolbox.AcmeUtils.sha256hash;
 
-import javax.mail.internet.AddressException;
-import javax.mail.internet.InternetAddress;
+import java.io.Serial;
 
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.challenge.TokenChallenge;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
@@ -31,6 +32,7 @@ import org.shredzone.acme4j.toolbox.JSON;
  * @since 2.12
  */
 public class EmailReply00Challenge extends TokenChallenge {
+    @Serial
     private static final long serialVersionUID = 2502329538019544794L;
 
     /**
@@ -114,7 +116,7 @@ public class EmailReply00Challenge extends TokenChallenge {
      *         challenge email.
      */
     public String getAuthorization(String part1) {
-        String keyAuth = keyAuthorizationFor(getToken(part1));
+        var keyAuth = keyAuthorizationFor(getToken(part1));
         return base64UrlEncode(sha256hash(keyAuth));
     }
 

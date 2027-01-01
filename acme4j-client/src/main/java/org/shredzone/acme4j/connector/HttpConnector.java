@@ -13,30 +13,32 @@
  */
 package org.shredzone.acme4j.connector;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
+import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.util.Properties;
 
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.slf4j.LoggerFactory;
 
 /**
- * A generic HTTP connector. It connects to the given URL with a 10 seconds connection and
- * read timeout.
- * <p>
- * Subclasses may reconfigure the {@link HttpURLConnection} and pin it to a concrete SSL
- * certificate.
+ * A generic HTTP connector. It creates {@link HttpRequest.Builder} that can be
+ * individually customized according to the user's needs.
+ *
+ * @since 3.0.0
  */
 public class HttpConnector {
-
     private static final String USER_AGENT;
 
-    static {
-        StringBuilder agent = new StringBuilder("acme4j");
+    private final NetworkSettings networkSettings;
+    private final HttpClient httpClient;
 
-        try (InputStream in = HttpConnector.class.getResourceAsStream("/org/shredzone/acme4j/version.properties")) {
-            Properties prop = new Properties();
+    static {
+        var agent = new StringBuilder("acme4j");
+
+        try (var in = HttpConnector.class.getResourceAsStream("/org/shredzone/acme4j/version.properties")) {
+            var prop = new Properties();
             prop.load(in);
             agent.append('/').append(prop.getProperty("version"));
         } catch (Exception ex) {
@@ -58,38 +60,46 @@ public class HttpConnector {
     }
 
     /**
-     * Opens a {@link HttpURLConnection} to the given {@link URL}.
+     * Creates a new {@link HttpConnector} that is using the given
+     * {@link NetworkSettings} and {@link HttpClient}.
      *
-     * @param url
-     *            {@link URL} to connect to
-     * @param settings
-     *            {@link NetworkSettings} to be used
-     * @return {@link HttpURLConnection} connected to the {@link URL}
+     * @param networkSettings Network settings to use
+     * @param httpClient HTTP client to use for requests
+     * @since 4.0.0
      */
-    public HttpURLConnection openConnection(URL url, NetworkSettings settings) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection(settings.getProxy());
-        configure(conn, settings);
-        return conn;
+    @SuppressFBWarnings("EI_EXPOSE_REP2")   // behavior is intended
+    public HttpConnector(NetworkSettings networkSettings, HttpClient httpClient) {
+        this.networkSettings = networkSettings;
+        this.httpClient = httpClient;
     }
 
     /**
-     * Configures the new {@link HttpURLConnection}.
-     * <p>
-     * The {@link HttpURLConnection} is already preconfigured with a reasonable timeout,
-     * disabled caches and a User-Agent header. Subclasses can override this method to
-     * change the configuration.
+     * Creates a new {@link HttpRequest.Builder} that is preconfigured and bound to the
+     * given URL. Subclasses can override this method to extend the configuration, or
+     * create a different builder.
      *
-     * @param conn
-     *         {@link HttpURLConnection} to configure.
-     * @param settings
-     *         {@link NetworkSettings} with settings to be used
+     * @param url
+     *            {@link URL} to connect to
+     * @return {@link HttpRequest.Builder} connected to the {@link URL}
      */
-    protected void configure(HttpURLConnection conn, NetworkSettings settings) {
-        int timeout = (int) settings.getTimeout().toMillis();
-        conn.setConnectTimeout(timeout);
-        conn.setReadTimeout(timeout);
-        conn.setUseCaches(false);
-        conn.setRequestProperty("User-Agent", USER_AGENT);
+    public HttpRequest.Builder createRequestBuilder(URL url) {
+        try {
+            return HttpRequest.newBuilder(url.toURI())
+                    .header("User-Agent", USER_AGENT)
+                    .timeout(networkSettings.getTimeout());
+        } catch (URISyntaxException ex) {
+            throw new IllegalArgumentException("Invalid URL", ex);
+        }
+    }
+
+    /**
+     * Returns the {@link HttpClient} instance used by this connector.
+     *
+     * @return {@link HttpClient} instance
+     * @since 4.0.0
+     */
+    public HttpClient getHttpClient() {
+        return httpClient;
     }
 
 }

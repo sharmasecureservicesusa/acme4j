@@ -13,112 +13,128 @@
  */
 package org.shredzone.acme4j.smime.email;
 
+import static java.util.Collections.unmodifiableCollection;
 import static java.util.Objects.requireNonNull;
-import static javax.mail.Message.RecipientType.TO;
 
 import java.net.URL;
-import java.util.Arrays;
+import java.security.InvalidAlgorithmParameterException;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.cert.PKIXParameters;
+import java.security.cert.X509Certificate;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
-import javax.mail.Address;
-import javax.mail.Message;
-import javax.mail.MessagingException;
-import javax.mail.internet.InternetAddress;
-
+import edu.umd.cs.findbugs.annotations.Nullable;
+import jakarta.mail.Message;
+import jakarta.mail.MessagingException;
+import jakarta.mail.Session;
+import jakarta.mail.internet.InternetAddress;
 import org.shredzone.acme4j.Identifier;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 import org.shredzone.acme4j.smime.challenge.EmailReply00Challenge;
+import org.shredzone.acme4j.smime.exception.AcmeInvalidMessageException;
+import org.shredzone.acme4j.smime.wrapper.Mail;
+import org.shredzone.acme4j.smime.wrapper.SignedMailBuilder;
+import org.shredzone.acme4j.smime.wrapper.SimpleMail;
 
 /**
  * A processor for incoming "Challenge" emails.
- * <p>
- * Note that according to RFC-8823, the incoming mail must be DKIM or S/MIME signed, and
- * the signature must be validated. This is <em>not</em> done by this processor, because
- * it is usually checked by the inbound MTA.
  *
  * @see <a href="https://datatracker.ietf.org/doc/html/rfc8823">RFC 8823</a>
  * @since 2.12
  */
 public final class EmailProcessor {
-
     private static final Pattern SUBJECT_PATTERN = Pattern.compile("ACME:\\s+([0-9A-Za-z_\\s-]+=?)\\s*");
 
-    private final String token1;
-    private final Optional<String> messageId;
     private final InternetAddress sender;
     private final InternetAddress recipient;
+    private final @Nullable String messageId;
     private final Collection<InternetAddress> replyTo;
+    private final String token1;
     private final AtomicReference<EmailReply00Challenge> challengeRef = new AtomicReference<>();
+
+    /**
+     * Processes the given plain e-mail message.
+     * <p>
+     * Note that according to RFC-8823, the challenge message must be signed using either
+     * DKIM or S/MIME. This method does not do any DKIM or S/MIME validation, and assumes
+     * that this has already been done in a previous stage.
+     *
+     * @param message
+     *         E-mail that was received from the CA. The inbound MTA has already taken
+     *         care of DKIM and/or S/MIME validation.
+     * @return EmailProcessor for this e-mail
+     * @throws AcmeInvalidMessageException
+     *         if a validation failed, and the message <em>must</em> be rejected.
+     * @since 2.15
+     */
+    public static EmailProcessor plainMessage(Message message)
+            throws AcmeInvalidMessageException {
+        return builder().skipVerification().build(message);
+    }
+
+    /**
+     * Processes the given signed e-mail message.
+     * <p>
+     * This method expects an S/MIME signed message. The signature must use a certificate
+     * that can be validated using Java's cacert truststore. Strict validation rules are
+     * applied.
+     * <p>
+     * Use the {@link #builder()} method if you need to configure the validation process.
+     *
+     * @param message
+     *         S/MIME signed e-mail that was received from the CA.
+     * @return EmailProcessor for this e-mail
+     * @throws AcmeInvalidMessageException
+     *         if a validation failed, and the message <em>must</em> be rejected.
+     * @since 2.16
+     */
+    public static EmailProcessor signedMessage(Message message)
+            throws AcmeInvalidMessageException {
+        return builder().build(message);
+    }
+
+    /**
+     * Creates a {@link Builder} for building an {@link EmailProcessor} with individual
+     * configuration.
+     *
+     * @since 2.16
+     */
+    public static Builder builder() {
+        return new Builder();
+    }
 
     /**
      * Creates a new {@link EmailProcessor} for the incoming "Challenge" message.
      * <p>
-     * The incoming message is validated against the requirements of RFC-8823. An {@link
-     * AcmeProtocolException} is thrown if the validation fails. DKIM or S/MIME signature
-     * is <em>not</em> checked by the processor, and must be checked elsewhere (usually by
-     * the inbound MTA).
+     * The incoming message is validated against the requirements of RFC-8823.
      *
      * @param message
      *         "Challenge" message as it was sent by the CA.
-     * @throws AcmeProtocolException
-     *         if the incoming message is not a valid "challenge" message according to
-     *         RFC-8823.
+     * @throws AcmeInvalidMessageException
+     *         if a validation failed, and the message <em>must</em> be rejected.
      */
-    public EmailProcessor(Message message) {
-        requireNonNull(message, "message");
-
-        // Validate challenge and extract token 1
-        try {
-            if (!isAutoGenerated(message)) {
-                throw new AcmeProtocolException("Message is not auto-generated");
-            }
-
-            Address[] from = message.getFrom();
-            if (from.length != 1) {
-                throw new AcmeProtocolException("Message must have exactly one sender, but has " + from.length);
-            }
-            sender = new InternetAddress(from[0].toString());
-
-            Address[] to = message.getRecipients(TO);
-            if (to.length != 1) {
-                throw new AcmeProtocolException("Message must have exactly one recipient, but has " + to.length);
-            }
-            recipient = new InternetAddress(to[0].toString());
-
-            String subject = message.getSubject();
-            Matcher m = SUBJECT_PATTERN.matcher(subject);
-            if (!m.matches()) {
-                throw new AcmeProtocolException("Invalid subject: " + subject);
-            }
-            // white spaces within the token part must be ignored
-            this.token1 = m.group(1).replaceAll("\\s+", "");
-
-            Address[] rto = message.getReplyTo();
-            if (rto != null) {
-                replyTo = Collections.unmodifiableList(Arrays.stream(rto)
-                        .filter(InternetAddress.class::isInstance)
-                        .map(InternetAddress.class::cast)
-                        .collect(Collectors.toList()));
-            } else {
-                replyTo = Collections.emptyList();
-            }
-
-            String[] mid = message.getHeader("Message-ID");
-            if (mid != null && mid.length > 0) {
-                messageId = Optional.of(mid[0]);
-            } else {
-                messageId = Optional.empty();
-            }
-        } catch (MessagingException ex) {
-            throw new AcmeProtocolException("Invalid challenge email", ex);
+    private EmailProcessor(Mail message) throws AcmeInvalidMessageException {
+        if (!message.isAutoSubmitted()) {
+            throw new AcmeInvalidMessageException("Message is not auto-generated");
         }
+
+        var subject = message.getSubject();
+        var m = SUBJECT_PATTERN.matcher(subject);
+        if (!m.matches()) {
+            throw new AcmeProtocolException("Invalid subject: " + subject);
+        }
+        // white spaces within the token part must be ignored
+        this.token1 = m.group(1).replaceAll("\\s+", "");
+
+        this.sender = message.getFrom();
+        this.recipient = message.getTo();
+        this.messageId = message.getMessageId().orElse(null);
+        this.replyTo = message.getReplyTo();
     }
 
     /**
@@ -193,14 +209,14 @@ public final class EmailProcessor {
      * Returns the sender of the "challenge" email.
      */
     public InternetAddress getSender() {
-        return sender;
+        return (InternetAddress) sender.clone();
     }
 
     /**
      * Returns the recipient of the "challenge" email.
      */
     public InternetAddress getRecipient() {
-        return recipient;
+        return (InternetAddress) recipient.clone();
     }
 
     /**
@@ -209,7 +225,7 @@ public final class EmailProcessor {
      * Empty if there was no reply-to header, but never {@code null}.
      */
     public Collection<InternetAddress> getReplyTo() {
-        return replyTo;
+        return unmodifiableCollection(replyTo);
     }
 
     /**
@@ -218,7 +234,7 @@ public final class EmailProcessor {
      * Empty if the challenge email has no message-id.
      */
     public Optional<String> getMessageId() {
-        return messageId;
+        return Optional.ofNullable(messageId);
     }
 
     /**
@@ -299,27 +315,135 @@ public final class EmailProcessor {
     }
 
     /**
-     * Checks if this message is "auto-generated".
-     *
-     * @param message
-     *         Message to check.
-     * @return {@code true} if the mail was auto-generated.
-     */
-    private boolean isAutoGenerated(Message message) throws MessagingException {
-        for (String header : message.getHeader("Auto-Submitted")) {
-            if (header.trim().startsWith("auto-generated")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
      * Checks if a challenge has been set. Throws an exception if not.
      */
     private void checkChallengePresent() {
         if (challengeRef.get() == null) {
             throw new IllegalStateException("No challenge has been set yet");
+        }
+    }
+
+    /**
+     * A builder for {@link EmailProcessor}.
+     * <p>
+     * Use {@link EmailProcessor#builder()} to generate an instance.
+     *
+     * @since 2.16
+     */
+    public static class Builder {
+        private boolean unsigned = false;
+        private final SignedMailBuilder builder = new SignedMailBuilder();
+
+        private Builder() {
+            // Private constructor
+        }
+
+        /**
+         * Skips signature and header verification. Use only if the message has already
+         * been verified in a previous stage (e.g. by the MTA) or for testing purposes.
+         */
+        public Builder skipVerification() {
+            this.unsigned = true;
+            return this;
+        }
+
+        /**
+         * Uses the standard cacerts truststore for signature verification. This is the
+         * default.
+         */
+        public Builder caCerts() {
+            builder.withCaCertsTrustStore();
+            return this;
+        }
+
+        /**
+         * Uses the given truststore for signature verification.
+         * <p>
+         * This is for self-signed certificates. No revocation checks will take place.
+         *
+         * @param trustStore
+         *         {@link KeyStore} of the truststore to be used.
+         */
+        public Builder trustStore(KeyStore trustStore) {
+            try {
+                builder.withTrustStore(trustStore);
+            } catch (KeyStoreException | InvalidAlgorithmParameterException ex) {
+                throw new IllegalArgumentException("Cannot use trustStore", ex);
+            }
+            return this;
+        }
+
+        /**
+         * Uses the given certificate for signature verification.
+         * <p>
+         * This is for self-signed certificates. No revocation checks will take place.
+         *
+         * @param certificate
+         *         {@link X509Certificate} of the CA
+         */
+        public Builder certificate(X509Certificate certificate) {
+            builder.withSignCert(certificate);
+            return this;
+        }
+
+        /**
+         * Uses the given {@link PKIXParameters}.
+         *
+         * @param param
+         *         {@link PKIXParameters} to be used for signature verification.
+         */
+        public Builder pkixParameters(PKIXParameters param) {
+            builder.withPKIXParameters(param);
+            return this;
+        }
+
+        /**
+         * Uses the given mail {@link Session} for accessing the signed message body. A
+         * simple default session is used otherwise, which is usually sufficient.
+         *
+         * @param session
+         *         {@link Session} to be used for accessing the message body.
+         */
+        public Builder mailSession(Session session) {
+            builder.withMailSession(session);
+            return this;
+        }
+
+        /**
+         * Performs strict checks. Secured headers must exactly match their unsecured
+         * counterparts. This is the default.
+         */
+        public Builder strict() {
+            builder.relaxed(false);
+            return this;
+        }
+
+        /**
+         * Performs relaxed checks. Secured headers might differ in whitespaces or case of
+         * the field names. Use this if your MTA has mangled the envelope header.
+         */
+        public Builder relaxed() {
+            builder.relaxed(true);
+            return this;
+        }
+
+        /**
+         * Builds an {@link EmailProcessor} for the given {@link Message} using the
+         * current configuration.
+         *
+         * @param message
+         *         {@link Message} to create an {@link EmailProcessor} for.
+         * @return The generated {@link EmailProcessor}
+         * @throws AcmeInvalidMessageException
+         *         if the message fails to be verified. If this exception is thrown, the
+         *         message MUST be rejected, and MUST NOT be used for certification.
+         */
+        public EmailProcessor build(Message message) throws AcmeInvalidMessageException {
+            if (unsigned) {
+                return new EmailProcessor(new SimpleMail(message));
+            } else {
+                return new EmailProcessor(builder.build(message));
+            }
         }
     }
 

@@ -13,8 +13,8 @@
  */
 package org.shredzone.acme4j.connector;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.shredzone.acme4j.toolbox.TestUtils.url;
 
 import java.io.IOException;
@@ -27,8 +27,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.Authorization;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.provider.TestableConnectionProvider;
@@ -47,15 +47,15 @@ public class ResourceIteratorTest {
     private final List<URL> resourceURLs = new ArrayList<>(PAGES * RESOURCES_PER_PAGE);
     private final List<URL> pageURLs = new ArrayList<>(PAGES);
 
-    @Before
+    @BeforeEach
     public void setup() {
         resourceURLs.clear();
-        for (int ix = 0; ix < RESOURCES_PER_PAGE * PAGES; ix++) {
+        for (var ix = 0; ix < RESOURCES_PER_PAGE * PAGES; ix++) {
             resourceURLs.add(url("https://example.com/acme/auth/" + ix));
         }
 
         pageURLs.clear();
-        for (int ix = 0; ix < PAGES; ix++) {
+        for (var ix = 0; ix < PAGES; ix++) {
             pageURLs.add(url("https://example.com/acme/batch/" + ix));
         }
     }
@@ -63,13 +63,15 @@ public class ResourceIteratorTest {
     /**
      * Test if the {@link ResourceIterator} handles a {@code null} start URL.
      */
-    @Test(expected = NoSuchElementException.class)
-    public void nullTest() throws IOException {
-        Iterator<Authorization> it = createIterator(null);
+    @Test
+    public void nullTest() {
+        assertThrows(NoSuchElementException.class, () -> {
+            var it = createIterator(null);
 
-        assertThat(it, not(nullValue()));
-        assertThat(it.hasNext(), is(false));
-        it.next(); // throws NoSuchElementException
+            assertThat(it).isNotNull();
+            assertThat(it.hasNext()).isFalse();
+            it.next(); // throws NoSuchElementException
+        });
     }
 
     /**
@@ -77,14 +79,14 @@ public class ResourceIteratorTest {
      */
     @Test
     public void iteratorTest() throws IOException {
-        List<URL> result = new ArrayList<>();
+        var result = new ArrayList<URL>();
 
-        Iterator<Authorization> it = createIterator(pageURLs.get(0));
+        var it = createIterator(pageURLs.get(0));
         while (it.hasNext()) {
             result.add(it.next().getLocation());
         }
 
-        assertThat(result, is(equalTo(resourceURLs)));
+        assertThat(result).isEqualTo(resourceURLs);
     }
 
     /**
@@ -92,11 +94,11 @@ public class ResourceIteratorTest {
      */
     @Test
     public void nextHasNextTest() throws IOException {
-        List<URL> result = new ArrayList<>();
+        var result = new ArrayList<URL>();
 
-        Iterator<Authorization> it = createIterator(pageURLs.get(0));
-        assertThat(it.hasNext(), is(true));
-        assertThat(it.hasNext(), is(true));
+        var it = createIterator(pageURLs.get(0));
+        assertThat(it.hasNext()).isTrue();
+        assertThat(it.hasNext()).isTrue();
 
         // don't try this at home, kids...
         try {
@@ -104,21 +106,23 @@ public class ResourceIteratorTest {
                 result.add(it.next().getLocation());
             }
         } catch (NoSuchElementException ex) {
-            assertThat(it.hasNext(), is(false));
-            assertThat(it.hasNext(), is(false));
+            assertThat(it.hasNext()).isFalse();
+            assertThat(it.hasNext()).isFalse();
         }
 
-        assertThat(result, is(equalTo(resourceURLs)));
+        assertThat(result).isEqualTo(resourceURLs);
     }
 
     /**
      * Test that {@link Iterator#remove()} fails.
      */
-    @Test(expected = UnsupportedOperationException.class)
-    public void removeTest() throws IOException {
-        Iterator<Authorization> it = createIterator(pageURLs.get(0));
-        it.next();
-        it.remove(); // throws UnsupportedOperationException
+    @Test
+    public void removeTest() {
+        assertThrows(UnsupportedOperationException.class, () -> {
+            var it = createIterator(pageURLs.get(0));
+            it.next();
+            it.remove(); // throws UnsupportedOperationException
+        });
     }
 
     /**
@@ -129,22 +133,22 @@ public class ResourceIteratorTest {
      * @return Created {@link Iterator}
      */
     private Iterator<Authorization> createIterator(URL first) throws IOException {
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             private int ix;
 
             @Override
             public int sendSignedPostAsGetRequest(URL url, Login login) {
                 ix = pageURLs.indexOf(url);
-                assertThat(ix, is(greaterThanOrEqualTo(0)));
+                assertThat(ix).isGreaterThanOrEqualTo(0);
                 return HttpURLConnection.HTTP_OK;
             }
 
             @Override
             public JSON readJsonResponse() {
-                int start = ix * RESOURCES_PER_PAGE;
-                int end = (ix + 1) * RESOURCES_PER_PAGE;
+                var start = ix * RESOURCES_PER_PAGE;
+                var end = (ix + 1) * RESOURCES_PER_PAGE;
 
-                JSONBuilder cb = new JSONBuilder();
+                var cb = new JSONBuilder();
                 cb.array(TYPE, resourceURLs.subList(start, end));
 
                 return JSON.parse(cb.toString());
@@ -159,7 +163,7 @@ public class ResourceIteratorTest {
             }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
         provider.close();
 

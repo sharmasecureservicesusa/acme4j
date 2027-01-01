@@ -13,17 +13,13 @@
  */
 package org.shredzone.acme4j.exception;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.nullValue;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.shredzone.acme4j.toolbox.TestUtils.createProblem;
 
 import java.net.MalformedURLException;
 import java.net.URI;
-import java.net.URL;
 
-import org.junit.Test;
-import org.shredzone.acme4j.Problem;
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link AcmeUserActionRequiredException}.
@@ -35,20 +31,20 @@ public class AcmeUserActionRequiredExceptionTest {
      */
     @Test
     public void testAcmeUserActionRequiredException() throws MalformedURLException {
-        URI type = URI.create("urn:ietf:params:acme:error:userActionRequired");
-        String detail = "Accept new TOS";
-        URI tosUri = URI.create("http://example.com/agreement.pdf");
-        URL instanceUrl = new URL("http://example.com/howToAgree.html");
+        var type = URI.create("urn:ietf:params:acme:error:userActionRequired");
+        var detail = "Accept new TOS";
+        var tosUri = URI.create("http://example.com/agreement.pdf");
+        var instanceUrl = URI.create("http://example.com/howToAgree.html").toURL();
 
-        Problem problem = createProblem(type, detail, instanceUrl);
+        var problem = createProblem(type, detail, instanceUrl);
 
-        AcmeUserActionRequiredException ex
-            = new AcmeUserActionRequiredException(problem, tosUri);
+        var ex = new AcmeUserActionRequiredException(problem, tosUri);
 
-        assertThat(ex.getType(), is(type));
-        assertThat(ex.getMessage(), is(detail));
-        assertThat(ex.getTermsOfServiceUri(), is(tosUri));
-        assertThat(ex.getInstance(), is(instanceUrl));
+        assertThat(ex.getType()).isEqualTo(type);
+        assertThat(ex.getMessage()).isEqualTo(detail);
+        assertThat(ex.getTermsOfServiceUri().orElseThrow()).isEqualTo(tosUri);
+        assertThat(ex.getInstance()).isEqualTo(instanceUrl);
+        assertThat(ex.toString()).isEqualTo("Please visit " + instanceUrl + " - details: " + detail);
     }
 
     /**
@@ -56,19 +52,19 @@ public class AcmeUserActionRequiredExceptionTest {
      */
     @Test
     public void testNullAcmeUserActionRequiredException() throws MalformedURLException {
-        URI type = URI.create("urn:ietf:params:acme:error:userActionRequired");
-        String detail = "Call our service";
-        URL instanceUrl = new URL("http://example.com/howToContactUs.html");
+        var type = URI.create("urn:ietf:params:acme:error:userActionRequired");
+        var detail = "Call our service";
+        var instanceUrl = URI.create("http://example.com/howToContactUs.html").toURL();
 
-        Problem problem = createProblem(type, detail, instanceUrl);
+        var problem = createProblem(type, detail, instanceUrl);
 
-        AcmeUserActionRequiredException ex
-            = new AcmeUserActionRequiredException(problem, null);
+        var ex = new AcmeUserActionRequiredException(problem, null);
 
-        assertThat(ex.getType(), is(type));
-        assertThat(ex.getMessage(), is(detail));
-        assertThat(ex.getTermsOfServiceUri(), nullValue());
-        assertThat(ex.getInstance(), is(instanceUrl));
+        assertThat(ex.getType()).isEqualTo(type);
+        assertThat(ex.getMessage()).isEqualTo(detail);
+        assertThat(ex.getTermsOfServiceUri()).isEmpty();
+        assertThat(ex.getInstance()).isEqualTo(instanceUrl);
+        assertThat(ex.toString()).isEqualTo("Please visit " + instanceUrl + " - details: " + detail);
     }
 
 }

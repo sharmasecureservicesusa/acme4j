@@ -1,7 +1,7 @@
 /*
  * acme4j - Java ACME client
  *
- * Copyright (C) 2015 Richard "Shred" Körber
+ * Copyright (C) 2023 Richard "Shred" Körber
  *   http://acme4j.shredzone.org
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,18 +14,16 @@
 package org.shredzone.acme4j.connector;
 
 import static java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME;
-import static java.util.stream.Collectors.toList;
+import static java.util.function.Predicate.not;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyPair;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -33,13 +31,15 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
 import org.shredzone.acme4j.Login;
@@ -49,26 +49,31 @@ import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeNetworkException;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 import org.shredzone.acme4j.exception.AcmeRateLimitedException;
-import org.shredzone.acme4j.exception.AcmeRetryAfterException;
 import org.shredzone.acme4j.exception.AcmeServerException;
 import org.shredzone.acme4j.exception.AcmeUnauthorizedException;
 import org.shredzone.acme4j.exception.AcmeUserActionRequiredException;
 import org.shredzone.acme4j.toolbox.AcmeUtils;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
-import org.shredzone.acme4j.toolbox.JoseUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Default implementation of {@link Connection}.
+ * Default implementation of {@link Connection}. It communicates with the ACME server via
+ * HTTP, with a client that is provided by the given {@link HttpConnector}.
  */
 public class DefaultConnection implements Connection {
     private static final Logger LOG = LoggerFactory.getLogger(DefaultConnection.class);
 
+    private static final int HTTP_OK = 200;
+    private static final int HTTP_CREATED = 201;
+    private static final int HTTP_NO_CONTENT = 204;
+    private static final int HTTP_NOT_MODIFIED = 304;
+
     private static final String ACCEPT_HEADER = "Accept";
     private static final String ACCEPT_CHARSET_HEADER = "Accept-Charset";
     private static final String ACCEPT_LANGUAGE_HEADER = "Accept-Language";
+    private static final String ACCEPT_ENCODING_HEADER = "Accept-Encoding";
     private static final String CACHE_CONTROL_HEADER = "Cache-Control";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String DATE_HEADER = "Date";
@@ -89,283 +94,78 @@ public class DefaultConnection implements Connection {
 
     private static final Pattern NO_CACHE_PATTERN = Pattern.compile("(?:^|.*?,)\\s*no-(?:cache|store)\\s*(?:,.*|$)", Pattern.CASE_INSENSITIVE);
     private static final Pattern MAX_AGE_PATTERN = Pattern.compile("(?:^|.*?,)\\s*max-age=(\\d+)\\s*(?:,.*|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DIGITS_ONLY_PATTERN = Pattern.compile("^\\d+$");
 
     protected final HttpConnector httpConnector;
-    protected @Nullable  HttpURLConnection conn;
+    protected final HttpClient httpClient;
+    protected @Nullable HttpResponse<InputStream> lastResponse;
 
     /**
      * Creates a new {@link DefaultConnection}.
      *
      * @param httpConnector
-     *            {@link HttpConnector} to be used for HTTP connections
+     *         {@link HttpConnector} to be used for HTTP connections
      */
     public DefaultConnection(HttpConnector httpConnector) {
         this.httpConnector = Objects.requireNonNull(httpConnector, "httpConnector");
+        this.httpClient = httpConnector.getHttpClient();
     }
 
     @Override
     public void resetNonce(Session session) throws AcmeException {
         assertConnectionIsClosed();
 
-        try {
-            session.setNonce(null);
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(null);
 
-            URL newNonceUrl = session.resourceUrl(Resource.NEW_NONCE);
+            var newNonceUrl = session.resourceUrl(Resource.NEW_NONCE);
 
             LOG.debug("HEAD {}", newNonceUrl);
 
-            conn = httpConnector.openConnection(newNonceUrl, session.networkSettings());
-            conn.setRequestMethod("HEAD");
-            conn.setRequestProperty(ACCEPT_LANGUAGE_HEADER, session.getLocale().toLanguageTag());
-            conn.connect();
+            sendRequest(session, newNonceUrl, b ->
+                    b.method("HEAD", HttpRequest.BodyPublishers.noBody()));
 
             logHeaders();
 
-            int rc = conn.getResponseCode();
-            if (rc != HttpURLConnection.HTTP_OK && rc != HttpURLConnection.HTTP_NO_CONTENT) {
-                throwAcmeException();
+            var rc = getResponse().statusCode();
+            if (rc != HTTP_OK && rc != HTTP_NO_CONTENT) {
+                throw new AcmeException("Server responded with HTTP " + rc + " while trying to retrieve a nonce");
             }
 
-            String nonce = getNonce();
-            if (nonce == null) {
-                throw new AcmeProtocolException("Server did not provide a nonce");
-            }
-            session.setNonce(nonce);
+            nonceHolder.setNonce(getNonce()
+                    .orElseThrow(() -> new AcmeProtocolException("Server did not provide a nonce"))
+            );
         } catch (IOException ex) {
             throw new AcmeNetworkException(ex);
         } finally {
-            conn = null;
+            close();
         }
     }
 
     @Override
     public int sendRequest(URL url, Session session, @Nullable ZonedDateTime ifModifiedSince)
             throws AcmeException {
-        return sendRequest(url, session, MIME_JSON, ifModifiedSince);
-    }
-
-    @Override
-    public int sendCertificateRequest(URL url, Login login) throws AcmeException {
-        return sendSignedRequest(url, null, login.getSession(), login.getKeyPair(),
-                login.getAccountLocation(), MIME_CERTIFICATE_CHAIN);
-    }
-
-    @Override
-    public int sendSignedPostAsGetRequest(URL url, Login login) throws AcmeException {
-        return sendSignedRequest(url, null, login.getSession(), login.getKeyPair(),
-                login.getAccountLocation(), MIME_JSON);
-    }
-
-    @Override
-    public int sendSignedRequest(URL url, JSONBuilder claims, Login login) throws AcmeException {
-        return sendSignedRequest(url, claims, login.getSession(), login.getKeyPair(),
-                login.getAccountLocation(), MIME_JSON);
-    }
-
-    @Override
-    public int sendSignedRequest(URL url, JSONBuilder claims, Session session, KeyPair keypair)
-                throws AcmeException {
-        return sendSignedRequest(url, claims, session, keypair, null, MIME_JSON);
-    }
-
-    @Override
-    public JSON readJsonResponse() throws AcmeException {
-        assertConnectionIsOpen();
-
-        if (conn.getContentLength() == 0) {
-            throw new AcmeProtocolException("Empty response");
-        }
-
-        String contentType = AcmeUtils.getContentType(conn.getHeaderField(CONTENT_TYPE_HEADER));
-        if (!(MIME_JSON.equals(contentType) || MIME_JSON_PROBLEM.equals(contentType))) {
-            throw new AcmeProtocolException("Unexpected content type: " + contentType);
-        }
-
-        try {
-            InputStream in =
-                    conn.getResponseCode() < 400 ? conn.getInputStream() : conn.getErrorStream();
-            if (in == null) {
-                throw new AcmeProtocolException("JSON response is empty");
-            }
-
-            JSON result = JSON.parse(in);
-            LOG.debug("Result JSON: {}", result.toString());
-            return result;
-        } catch (IOException ex) {
-            throw new AcmeNetworkException(ex);
-        }
-    }
-
-    @Override
-    public List<X509Certificate> readCertificates() throws AcmeException {
-        assertConnectionIsOpen();
-
-        String contentType = AcmeUtils.getContentType(conn.getHeaderField(CONTENT_TYPE_HEADER));
-        if (!(MIME_CERTIFICATE_CHAIN.equals(contentType))) {
-            throw new AcmeProtocolException("Unexpected content type: " + contentType);
-        }
-
-        try (InputStream in = new TrimmingInputStream(conn.getInputStream())) {
-            CertificateFactory cf = CertificateFactory.getInstance("X.509");
-            return cf.generateCertificates(in).stream()
-                    .map(c -> (X509Certificate) c)
-                    .collect(toList());
-        } catch (IOException ex) {
-            throw new AcmeNetworkException(ex);
-        } catch (CertificateException ex) {
-            throw new AcmeProtocolException("Failed to read certificate", ex);
-        }
-    }
-
-    @Override
-    public void handleRetryAfter(String message) throws AcmeException {
-        assertConnectionIsOpen();
-
-        Optional<Instant> retryAfter = getRetryAfterHeader();
-        if (retryAfter.isPresent()) {
-            throw new AcmeRetryAfterException(message, retryAfter.get());
-        }
-    }
-
-    @Override
-    @Nullable
-    public String getNonce() {
-        assertConnectionIsOpen();
-
-        String nonceHeader = conn.getHeaderField(REPLAY_NONCE_HEADER);
-        if (nonceHeader == null || nonceHeader.trim().isEmpty()) {
-            return null;
-        }
-
-        if (!AcmeUtils.isValidBase64Url(nonceHeader)) {
-            throw new AcmeProtocolException("Invalid replay nonce: " + nonceHeader);
-        }
-
-        LOG.debug("Replay Nonce: {}", nonceHeader);
-
-        return nonceHeader;
-    }
-
-    @Override
-    @Nullable
-    public URL getLocation() {
-        assertConnectionIsOpen();
-
-        String location = conn.getHeaderField(LOCATION_HEADER);
-        if (location == null) {
-            return null;
-        }
-
-        LOG.debug("Location: {}", location);
-        return resolveRelative(location);
-    }
-
-    @Override
-    public Optional<ZonedDateTime> getLastModified() {
-        assertConnectionIsOpen();
-
-        String header = conn.getHeaderField(LAST_MODIFIED_HEADER);
-        if (header != null) {
-            try {
-                return Optional.of(ZonedDateTime.parse(header, RFC_1123_DATE_TIME));
-            } catch (DateTimeParseException ex) {
-                LOG.debug("Ignored invalid Last-Modified date: {}", header, ex);
-            }
-        }
-        return Optional.empty();
-    }
-
-    @Override
-    public Optional<ZonedDateTime> getExpiration() {
-        assertConnectionIsOpen();
-
-        String cacheHeader = conn.getHeaderField(CACHE_CONTROL_HEADER);
-        if (cacheHeader != null) {
-            if (NO_CACHE_PATTERN.matcher(cacheHeader).matches()) {
-                return Optional.empty();
-            }
-
-            Matcher m = MAX_AGE_PATTERN.matcher(cacheHeader);
-            if (m.matches()) {
-                int maxAge = Integer.parseInt(m.group(1));
-                if (maxAge == 0) {
-                    return Optional.empty();
-                }
-
-                return Optional.of(ZonedDateTime.now(ZoneId.of("UTC")).plusSeconds(maxAge));
-            }
-        }
-
-        String expiresHeader = conn.getHeaderField(EXPIRES_HEADER);
-        if (expiresHeader != null) {
-            try {
-                return Optional.of(ZonedDateTime.parse(expiresHeader, RFC_1123_DATE_TIME));
-            } catch (DateTimeParseException ex) {
-                LOG.debug("Ignored invalid Expires date: {}", expiresHeader, ex);
-            }
-        }
-
-        return Optional.empty();
-    }
-
-    @Override
-    public Collection<URL> getLinks(String relation) {
-        return collectLinks(relation).stream()
-                .map(this::resolveRelative)
-                .collect(toList());
-    }
-
-    @Override
-    public void close() {
-        conn = null;
-    }
-
-    /**
-     * Sends an unsigned GET request.
-     *
-     * @param url
-     *            {@link URL} to send the request to.
-     * @param session
-     *            {@link Session} instance to be used for signing and tracking
-     * @param accept
-     *            Accept header
-     * @param ifModifiedSince
-     *            Set an If-Modified-Since header with the given date. If set, an
-     *            NOT_MODIFIED response is accepted as valid.
-     * @return HTTP 200 class status that was returned
-     */
-    protected int sendRequest(URL url, Session session, String accept,
-              @Nullable ZonedDateTime ifModifiedSince) throws AcmeException {
         Objects.requireNonNull(url, "url");
         Objects.requireNonNull(session, "session");
-        Objects.requireNonNull(accept, "accept");
         assertConnectionIsClosed();
 
         LOG.debug("GET {}", url);
 
-        try {
-            conn = httpConnector.openConnection(url, session.networkSettings());
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty(ACCEPT_HEADER, accept);
-            conn.setRequestProperty(ACCEPT_CHARSET_HEADER, DEFAULT_CHARSET);
-            conn.setRequestProperty(ACCEPT_LANGUAGE_HEADER, session.getLocale().toLanguageTag());
-            if (ifModifiedSince != null) {
-                conn.setRequestProperty(IF_MODIFIED_SINCE_HEADER, ifModifiedSince.format(RFC_1123_DATE_TIME));
-            }
-            conn.setDoOutput(false);
-
-            conn.connect();
+        try (var nonceHolder = session.lockNonce()) {
+            sendRequest(session, url, builder -> {
+                builder.GET();
+                builder.header(ACCEPT_HEADER, MIME_JSON);
+                if (ifModifiedSince != null) {
+                    builder.header(IF_MODIFIED_SINCE_HEADER, ifModifiedSince.format(RFC_1123_DATE_TIME));
+                }
+            });
 
             logHeaders();
 
-            String nonce = getNonce();
-            if (nonce != null) {
-                session.setNonce(nonce);
-            }
+            getNonce().ifPresent(nonceHolder::setNonce);
 
-            int rc = conn.getResponseCode();
-            if (rc != HttpURLConnection.HTTP_OK && rc != HttpURLConnection.HTTP_CREATED
-                && (rc != HttpURLConnection.HTTP_NOT_MODIFIED || ifModifiedSince == null)) {
+            var rc = getResponse().statusCode();
+            if (rc != HTTP_OK && rc != HTTP_CREATED && (rc != HTTP_NOT_MODIFIED || ifModifiedSince == null)) {
                 throwAcmeException();
             }
             return rc;
@@ -374,37 +174,198 @@ public class DefaultConnection implements Connection {
         }
     }
 
+    @Override
+    public int sendCertificateRequest(URL url, Login login) throws AcmeException {
+        return sendSignedRequest(url, null, login.getSession(), MIME_CERTIFICATE_CHAIN,
+                login::createJoseRequest);
+    }
+
+    @Override
+    public int sendSignedPostAsGetRequest(URL url, Login login) throws AcmeException {
+        return sendSignedRequest(url, null, login.getSession(), MIME_JSON,
+                login::createJoseRequest);
+    }
+
+    @Override
+    public int sendSignedRequest(URL url, JSONBuilder claims, Login login) throws AcmeException {
+        return sendSignedRequest(url, claims, login.getSession(), MIME_JSON,
+                login::createJoseRequest);
+    }
+
+    @Override
+    public int sendSignedRequest(URL url, JSONBuilder claims, Session session, RequestSigner signer)
+            throws AcmeException {
+        return sendSignedRequest(url, claims, session, MIME_JSON, signer);
+    }
+
+    @Override
+    public JSON readJsonResponse() throws AcmeException {
+        expectContentType(Set.of(MIME_JSON, MIME_JSON_PROBLEM));
+
+        try (var in = getResponseBody()) {
+            var result = JSON.parse(in);
+            LOG.debug("Result JSON: {}", result);
+            return result;
+        } catch (IOException ex) {
+            throw new AcmeNetworkException(ex);
+        }
+    }
+
+    @Override
+    public List<X509Certificate> readCertificates() throws AcmeException {
+        expectContentType(Set.of(MIME_CERTIFICATE_CHAIN));
+
+        try (var in = new TrimmingInputStream(getResponseBody())) {
+            var cf = CertificateFactory.getInstance("X.509");
+            return cf.generateCertificates(in).stream()
+                    .map(X509Certificate.class::cast)
+                    .toList();
+        } catch (IOException ex) {
+            throw new AcmeNetworkException(ex);
+        } catch (CertificateException ex) {
+            throw new AcmeProtocolException("Failed to read certificate", ex);
+        }
+    }
+
+    @Override
+    public Optional<String> getNonce() {
+        var nonceHeaderOpt = getResponse().headers()
+                .firstValue(REPLAY_NONCE_HEADER)
+                .map(String::trim)
+                .filter(not(String::isEmpty));
+        if (nonceHeaderOpt.isPresent()) {
+            var nonceHeader = nonceHeaderOpt.get();
+
+            if (!AcmeUtils.isValidBase64Url(nonceHeader)) {
+                throw new AcmeProtocolException("Invalid replay nonce: " + nonceHeader);
+            }
+
+            LOG.debug("Replay Nonce: {}", nonceHeader);
+        }
+        return nonceHeaderOpt;
+    }
+
+    @Override
+    public URL getLocation() {
+        return getResponse().headers()
+                .firstValue(LOCATION_HEADER)
+                .map(l -> {
+                    LOG.debug("Location: {}", l);
+                    return l;
+                })
+                .map(this::resolveRelative)
+                .orElseThrow(() -> new AcmeProtocolException("location header is missing"));
+    }
+
+    @Override
+    public Optional<ZonedDateTime> getLastModified() {
+        return getResponse().headers()
+                .firstValue(LAST_MODIFIED_HEADER)
+                .map(lm -> {
+                    try {
+                        return ZonedDateTime.parse(lm, RFC_1123_DATE_TIME);
+                    } catch (DateTimeParseException ex) {
+                        LOG.debug("Ignored invalid Last-Modified date: {}", lm, ex);
+                        return null;
+                    }
+                });
+    }
+
+    @Override
+    public Optional<ZonedDateTime> getExpiration() {
+        var cacheControlHeader = getResponse().headers()
+                .firstValue(CACHE_CONTROL_HEADER)
+                .filter(not(h -> NO_CACHE_PATTERN.matcher(h).matches()))
+                .map(MAX_AGE_PATTERN::matcher)
+                .filter(Matcher::matches)
+                .map(m -> Integer.parseInt(m.group(1)))
+                .filter(maxAge -> maxAge != 0)
+                .map(maxAge -> ZonedDateTime.now(ZoneId.of("UTC")).plusSeconds(maxAge));
+
+        if (cacheControlHeader.isPresent()) {
+            return cacheControlHeader;
+        }
+
+        return getResponse().headers()
+                .firstValue(EXPIRES_HEADER)
+                .flatMap(header -> {
+                    try {
+                        return Optional.of(ZonedDateTime.parse(header, RFC_1123_DATE_TIME));
+                    } catch (DateTimeParseException ex) {
+                        LOG.debug("Ignored invalid Expires date: {}", header, ex);
+                        return Optional.empty();
+                    }
+                });
+    }
+
+    @Override
+    public Collection<URL> getLinks(String relation) {
+        return collectLinks(relation).stream()
+                .map(this::resolveRelative)
+                .toList();
+    }
+
+    @Override
+    public void close() {
+        lastResponse = null;
+    }
+
+    /**
+     * Sends a HTTP request via http client. This is the central method to be used for
+     * sending. It will create a {@link HttpRequest} by using the request builder,
+     * configure commnon headers, and then send the request via {@link HttpClient}.
+     *
+     * @param session
+     *         {@link Session} to be used for sending
+     * @param url
+     *         Target {@link URL}
+     * @param body
+     *         Callback that completes the {@link HttpRequest.Builder} with the request
+     *         body (e.g. HTTP method, request body, more headers).
+     */
+    protected void sendRequest(Session session, URL url, Consumer<HttpRequest.Builder> body) throws IOException {
+        try {
+            var builder = httpConnector.createRequestBuilder(url)
+                    .header(ACCEPT_CHARSET_HEADER, DEFAULT_CHARSET)
+                    .header(ACCEPT_LANGUAGE_HEADER, session.getLanguageHeader());
+
+            if (session.networkSettings().isCompressionEnabled()) {
+                builder.header(ACCEPT_ENCODING_HEADER, "gzip");
+            }
+
+            body.accept(builder);
+
+            lastResponse = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+        } catch (InterruptedException ex) {
+            throw new IOException("Request was interrupted", ex);
+        }
+    }
+
     /**
      * Sends a signed POST request.
      *
      * @param url
-     *            {@link URL} to send the request to.
+     *         {@link URL} to send the request to.
      * @param claims
-     *            {@link JSONBuilder} containing claims. {@code null} for POST-as-GET
-     *            request.
-     * @param session
-     *            {@link Session} instance to be used for signing and tracking
-     * @param keypair
-     *            {@link KeyPair} to be used for signing
-     * @param accountLocation
-     *            If set, the account location is set as "kid" header. If {@code null},
-     *            the public key is set as "jwk" header.
+     *         {@link JSONBuilder} containing claims. {@code null} for POST-as-GET
+     *         request.
      * @param accept
-     *            Accept header
+     *         Accept header
      * @return HTTP 200 class status that was returned
      */
-    protected int sendSignedRequest(URL url, @Nullable JSONBuilder claims, Session session,
-                KeyPair keypair, @Nullable URL accountLocation, String accept) throws AcmeException {
+    protected int sendSignedRequest(URL url, @Nullable JSONBuilder claims,
+                                    Session session, String accept, RequestSigner signer)
+            throws AcmeException {
         Objects.requireNonNull(url, "url");
         Objects.requireNonNull(session, "session");
-        Objects.requireNonNull(keypair, "keypair");
         Objects.requireNonNull(accept, "accept");
+        Objects.requireNonNull(signer, "signer");
         assertConnectionIsClosed();
 
-        int attempt = 1;
+        var attempt = 1;
         while (true) {
             try {
-                return performRequest(url, claims, session, keypair, accountLocation, accept);
+                return performRequest(url, claims, session, accept, signer);
             } catch (AcmeServerException ex) {
                 if (!BAD_NONCE_ERROR.equals(ex.getType())) {
                     throw ex;
@@ -422,60 +383,36 @@ public class DefaultConnection implements Connection {
      * Performs the POST request.
      *
      * @param url
-     *            {@link URL} to send the request to.
+     *         {@link URL} to send the request to.
      * @param claims
-     *            {@link JSONBuilder} containing claims. {@code null} for POST-as-GET
-     *            request.
-     * @param session
-     *            {@link Session} instance to be used for signing and tracking
-     * @param keypair
-     *            {@link KeyPair} to be used for signing
-     * @param accountLocation
-     *            If set, the account location is set as "kid" header. If {@code null},
-     *            the public key is set as "jwk" header.
+     *         {@link JSONBuilder} containing claims. {@code null} for POST-as-GET
+     *         request.
      * @param accept
-     *            Accept header
+     *         Accept header
      * @return HTTP 200 class status that was returned
      */
     private int performRequest(URL url, @Nullable JSONBuilder claims, Session session,
-                KeyPair keypair, @Nullable URL accountLocation, String accept)
-                throws AcmeException {
-        try {
-            if (session.getNonce() == null) {
+                               String accept, RequestSigner signer) throws AcmeException {
+        try (var nonceHolder = session.lockNonce()) {
+            if (nonceHolder.getNonce() == null) {
                 resetNonce(session);
             }
 
-            conn = httpConnector.openConnection(url, session.networkSettings());
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty(ACCEPT_HEADER, accept);
-            conn.setRequestProperty(ACCEPT_CHARSET_HEADER, DEFAULT_CHARSET);
-            conn.setRequestProperty(ACCEPT_LANGUAGE_HEADER, session.getLocale().toLanguageTag());
-            conn.setRequestProperty(CONTENT_TYPE_HEADER, "application/jose+json");
-            conn.setDoOutput(true);
+            var jose = signer.createRequest(url, claims, nonceHolder.getNonce());
+            var outputData = jose.toString();
 
-            JSONBuilder jose = JoseUtils.createJoseRequest(
-                    url,
-                    keypair,
-                    claims,
-                    session.getNonce(),
-                    accountLocation != null ? accountLocation.toString() : null
-            );
-
-            byte[] outputData = jose.toString().getBytes(StandardCharsets.UTF_8);
-
-            conn.setFixedLengthStreamingMode(outputData.length);
-            conn.connect();
-
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(outputData);
-            }
+            sendRequest(session, url, builder -> {
+                builder.POST(HttpRequest.BodyPublishers.ofString(outputData));
+                builder.header(ACCEPT_HEADER, accept);
+                builder.header(CONTENT_TYPE_HEADER, "application/jose+json");
+            });
 
             logHeaders();
 
-            session.setNonce(getNonce());
+            nonceHolder.setNonce(getNonce().orElse(null));
 
-            int rc = conn.getResponseCode();
-            if (rc != HttpURLConnection.HTTP_OK && rc != HttpURLConnection.HTTP_CREATED) {
+            var rc = getResponse().statusCode();
+            if (rc != HTTP_OK && rc != HTTP_CREATED) {
                 throwAcmeException();
             }
             return rc;
@@ -484,32 +421,59 @@ public class DefaultConnection implements Connection {
         }
     }
 
-    /**
-     * Gets the instant sent with the Retry-After header.
-     */
-    private Optional<Instant> getRetryAfterHeader() {
-        // See RFC 2616 section 14.37
-        String header = conn.getHeaderField(RETRY_AFTER_HEADER);
-        if (header != null) {
-            try {
-                // delta-seconds
-                if (header.matches("^\\d+$")) {
-                    int delta = Integer.parseInt(header);
-                    long date = conn.getHeaderFieldDate(DATE_HEADER, System.currentTimeMillis());
-                    return Optional.of(Instant.ofEpochMilli(date).plusSeconds(delta));
-                }
+    @Override
+    public Optional<Instant> getRetryAfter() {
+        return getResponse().headers()
+                .firstValue(RETRY_AFTER_HEADER)
+                .map(this::parseRetryAfterHeader);
+    }
 
-                // HTTP-date
-                long date = conn.getHeaderFieldDate(RETRY_AFTER_HEADER, 0L);
-                if (date != 0) {
-                    return Optional.of(Instant.ofEpochMilli(date));
-                }
-            } catch (Exception ex) {
-                throw new AcmeProtocolException("Bad retry-after header value: " + header, ex);
+    /**
+     * Parses the content of a Retry-After header. The header can either contain a
+     * relative or an absolute time.
+     *
+     * @param header
+     *         Retry-After header
+     * @return Instant given in the header
+     * @throws AcmeProtocolException
+     *         if the header content is invalid
+     */
+    private Instant parseRetryAfterHeader(String header) {
+        // See RFC 2616 section 14.37
+        try {
+            // delta-seconds
+            if (DIGITS_ONLY_PATTERN.matcher(header).matches()) {
+                var delta = Integer.parseInt(header);
+                var date = getResponse().headers().firstValue(DATE_HEADER)
+                        .map(d -> ZonedDateTime.parse(d, RFC_1123_DATE_TIME).toInstant())
+                        .orElseGet(Instant::now);
+                return date.plusSeconds(delta);
             }
+
+            // HTTP-date
+            return ZonedDateTime.parse(header, RFC_1123_DATE_TIME).toInstant();
+        } catch (RuntimeException ex) {
+            throw new AcmeProtocolException("Bad retry-after header value: " + header, ex);
+        }
+    }
+
+    /**
+     * Provides an {@link InputStream} of the response body. If the stream is compressed,
+     * it will also take care for decompression.
+     */
+    private InputStream getResponseBody() throws IOException {
+        var stream = getResponse().body();
+        if (stream == null) {
+            throw new AcmeProtocolException("Unexpected empty response");
         }
 
-        return Optional.empty();
+        if (getResponse().headers().firstValue("Content-Encoding")
+                .filter("gzip"::equalsIgnoreCase)
+                .isPresent()) {
+            stream = new GZIPInputStream(stream);
+        }
+
+        return stream;
     }
 
     /**
@@ -518,21 +482,24 @@ public class DefaultConnection implements Connection {
      */
     private void throwAcmeException() throws AcmeException {
         try {
-            String contentType = AcmeUtils.getContentType(conn.getHeaderField(CONTENT_TYPE_HEADER));
-            if (!MIME_JSON_PROBLEM.equals(contentType)) {
-                throw new AcmeException("HTTP " + conn.getResponseCode() + ": " + conn.getResponseMessage());
+            if (getResponse().headers().firstValue(CONTENT_TYPE_HEADER)
+                    .map(AcmeUtils::getContentType)
+                    .filter(MIME_JSON_PROBLEM::equals)
+                    .isEmpty()) {
+                // Generic HTTP error
+                throw new AcmeException("HTTP " + getResponse().statusCode());
             }
 
-            Problem problem = new Problem(readJsonResponse(), conn.getURL());
+            var problem = new Problem(readJsonResponse(), getResponse().request().uri().toURL());
 
-            String error = AcmeUtils.stripErrorPrefix(problem.getType().toString());
+            var error = AcmeUtils.stripErrorPrefix(problem.getType().toString());
 
             if ("unauthorized".equals(error)) {
                 throw new AcmeUnauthorizedException(problem);
             }
 
             if ("userActionRequired".equals(error)) {
-                URI tos = collectLinks("terms-of-service").stream()
+                var tos = collectLinks("terms-of-service").stream()
                         .findFirst()
                         .map(this::resolveUri)
                         .orElse(null);
@@ -540,8 +507,8 @@ public class DefaultConnection implements Connection {
             }
 
             if ("rateLimited".equals(error)) {
-                Optional<Instant> retryAfter = getRetryAfterHeader();
-                Collection<URL> rateLimits = getLinks("help");
+                var retryAfter = getRetryAfter();
+                var rateLimits = getLinks("help");
                 throw new AcmeRateLimitedException(problem, retryAfter.orElse(null), rateLimits);
             }
 
@@ -552,19 +519,42 @@ public class DefaultConnection implements Connection {
     }
 
     /**
-     * Asserts that the connection is currently open. Throws an exception if not.
+     * Checks if the returned content type is in the list of expected types.
+     *
+     * @param expectedTypes
+     *         content types that are accepted
+     * @throws AcmeProtocolException
+     *         if the returned content type is different
      */
-    private void assertConnectionIsOpen() {
-        if (conn == null) {
+    private void expectContentType(Set<String> expectedTypes) {
+        var contentType = getResponse().headers()
+                .firstValue(CONTENT_TYPE_HEADER)
+                .map(AcmeUtils::getContentType)
+                .orElseThrow(() -> new AcmeProtocolException("No content type header found"));
+        if (!expectedTypes.contains(contentType)) {
+            throw new AcmeProtocolException("Unexpected content type: " + contentType);
+        }
+    }
+
+    /**
+     * Returns the response of the last request. If there is no connection currently
+     * open, an exception is thrown instead.
+     * <p>
+     * Note that the response provides an {@link InputStream} that can be read only
+     * once.
+     */
+    private HttpResponse<InputStream> getResponse() {
+        if (lastResponse == null) {
             throw new IllegalStateException("Not connected.");
         }
+        return lastResponse;
     }
 
     /**
      * Asserts that the connection is currently closed. Throws an exception if not.
      */
     private void assertConnectionIsClosed() {
-        if (conn != null) {
+        if (lastResponse != null) {
             throw new IllegalStateException("Previous connection is not closed.");
         }
     }
@@ -577,10 +567,10 @@ public class DefaultConnection implements Connection {
             return;
         }
 
-        conn.getHeaderFields().forEach((key, headers) ->
-            headers.forEach(value ->
-                LOG.debug("HEADER {}: {}", key, value)
-            )
+        getResponse().headers().map().forEach((key, headers) ->
+                headers.forEach(value ->
+                        LOG.debug("HEADER {}: {}", key, value)
+                )
         );
     }
 
@@ -588,48 +578,31 @@ public class DefaultConnection implements Connection {
      * Collects links of the given relation.
      *
      * @param relation
-     *            Link relation
+     *         Link relation
      * @return Collection of links, unconverted
      */
     private Collection<String> collectLinks(String relation) {
-        assertConnectionIsOpen();
-
-        List<String> result = new ArrayList<>();
-
-        List<String> links = conn.getHeaderFields().get(LINK_HEADER);
-        if (links != null) {
-            Pattern p = Pattern.compile("<(.*?)>\\s*;\\s*rel=\"?"+ Pattern.quote(relation) + "\"?");
-            for (String link : links) {
-                Matcher m = p.matcher(link);
-                if (m.matches()) {
-                    String location = m.group(1);
-                    LOG.debug("Link: {} -> {}", relation, location);
-                    result.add(location);
-                }
-            }
-        }
-
-        return result;
+        var p = Pattern.compile("<([^>]+)>\\s*;[^<]*?\\brel=\"?" + Pattern.quote(relation) + "\"?(?:[\\s,;]|$)");
+        
+        return getResponse().headers().allValues(LINK_HEADER)
+                .stream()
+                .map(p::matcher)
+                .flatMap(Matcher::results)
+                .map(m -> m.group(1))
+                .peek(location -> LOG.debug("Link: {} -> {}", relation, location))
+                .toList();
     }
 
     /**
      * Resolves a relative link against the connection's last URL.
      *
      * @param link
-     *            Link to resolve. Absolute links are just converted to an URL. May be
-     *            {@code null}.
-     * @return Absolute URL of the given link, or {@code null} if the link was
-     *         {@code null}.
+     *         Link to resolve. Absolute links are just converted to an URL.
+     * @return Absolute URL of the given link
      */
-    @Nullable
-    private URL resolveRelative(@Nullable String link) {
-        if (link == null) {
-            return null;
-        }
-
-        assertConnectionIsOpen();
+    private URL resolveRelative(String link) {
         try {
-            return new URL(conn.getURL(), link);
+            return resolveUri(link).toURL();
         } catch (MalformedURLException ex) {
             throw new AcmeProtocolException("Cannot resolve relative link: " + link, ex);
         }
@@ -639,21 +612,11 @@ public class DefaultConnection implements Connection {
      * Resolves a relative URI against the connection's last URL.
      *
      * @param uri
-     *            URI to resolve
-     * @return Absolute URI of the given link, or {@code null} if the URI was
-     *         {@code null}.
+     *         URI to resolve
+     * @return Absolute URI of the given link
      */
-    @Nullable
-    private URI resolveUri(@Nullable String uri) {
-        if (uri == null) {
-            return null;
-        }
-
-        try {
-            return conn.getURL().toURI().resolve(uri);
-        } catch (URISyntaxException ex) {
-            throw new AcmeProtocolException("Invalid URI", ex);
-        }
+    private URI resolveUri(String uri) {
+        return getResponse().request().uri().resolve(uri);
     }
 
 }

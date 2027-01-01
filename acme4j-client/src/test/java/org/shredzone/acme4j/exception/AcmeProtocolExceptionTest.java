@@ -13,10 +13,9 @@
  */
 package org.shredzone.acme4j.exception;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link AcmeProtocolException}.
@@ -25,20 +24,20 @@ public class AcmeProtocolExceptionTest {
 
     @Test
     public void testAcmeProtocolException() {
-        String msg = "Bad content";
-        AcmeProtocolException ex = new AcmeProtocolException(msg);
-        assertThat(ex, is(instanceOf(RuntimeException.class)));
-        assertThat(ex.getMessage(), is(msg));
-        assertThat(ex.getCause(), nullValue());
+        var msg = "Bad content";
+        var ex = new AcmeProtocolException(msg);
+        assertThat(ex).isInstanceOf(RuntimeException.class);
+        assertThat(ex.getMessage()).isEqualTo(msg);
+        assertThat(ex.getCause()).isNull();
     }
 
     @Test
     public void testCausedAcmeProtocolException() {
-        String message = "Bad content";
-        NumberFormatException cause = new NumberFormatException("Not a number: abc");
-        AcmeProtocolException ex = new AcmeProtocolException(message, cause);
-        assertThat(ex.getMessage(), is(message));
-        assertThat(ex.getCause(), is(cause));
+        var message = "Bad content";
+        var cause = new NumberFormatException("Not a number: abc");
+        var ex = new AcmeProtocolException(message, cause);
+        assertThat(ex.getMessage()).isEqualTo(message);
+        assertThat(ex.getCause()).isEqualTo(cause);
     }
 
 }

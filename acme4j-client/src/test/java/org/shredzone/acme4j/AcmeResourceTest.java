@@ -13,18 +13,19 @@
  */
 package org.shredzone.acme4j;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.junit.Assert.fail;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.Serial;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.toolbox.TestUtils;
 
 /**
@@ -37,19 +38,14 @@ public class AcmeResourceTest {
      */
     @Test
     public void testConstructor() throws Exception {
-        Login login = TestUtils.login();
-        URL location = new URL("http://example.com/acme/resource");
+        var login = TestUtils.login();
+        var location = URI.create("http://example.com/acme/resource").toURL();
 
-        try {
-            new DummyResource(null, null);
-            fail("Could create resource without login and location");
-        } catch (NullPointerException ex) {
-            // expected
-        }
+        assertThrows(NullPointerException.class, () -> new DummyResource(null, null));
 
-        AcmeResource resource = new DummyResource(login, location);
-        assertThat(resource.getLogin(), is(login));
-        assertThat(resource.getLocation(), is(location));
+        var resource = new DummyResource(login, location);
+        assertThat(resource.getLogin()).isEqualTo(login);
+        assertThat(resource.getLocation()).isEqualTo(location);
     }
 
     /**
@@ -57,72 +53,69 @@ public class AcmeResourceTest {
      */
     @Test
     public void testSerialization() throws Exception {
-        Login login = TestUtils.login();
-        URL location = new URL("http://example.com/acme/resource");
+        var login = TestUtils.login();
+        var location = URI.create("http://example.com/acme/resource").toURL();
 
         // Create a Challenge for testing
-        DummyResource challenge = new DummyResource(login, location);
-        assertThat(challenge.getLogin(), is(login));
+        var challenge = new DummyResource(login, location);
+        assertThat(challenge.getLogin()).isEqualTo(login);
 
         // Serialize it
         byte[] serialized;
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            try (ObjectOutputStream out = new ObjectOutputStream(baos)) {
+        try (var baos = new ByteArrayOutputStream()) {
+            try (var out = new ObjectOutputStream(baos)) {
                 out.writeObject(challenge);
             }
             serialized = baos.toByteArray();
         }
 
         // Make sure there is no PrivateKey in the stream
-        String str = new String(serialized, StandardCharsets.ISO_8859_1);
-        if (str.contains("Ljava/security/PrivateKey")) {
-            fail("serialized stream contains a PrivateKey");
-        }
+        var str = new String(serialized, StandardCharsets.ISO_8859_1);
+        assertThat(str).as("serialized stream contains a PrivateKey")
+                .doesNotContain("Ljava/security/PrivateKey");
 
         // Deserialize to new object
         DummyResource restored;
-        try (ByteArrayInputStream bais = new ByteArrayInputStream(serialized);
-                ObjectInputStream in = new ObjectInputStream(bais)) {
-            Object obj = in.readObject();
-            assertThat(obj, instanceOf(DummyResource.class));
+        try (var bais = new ByteArrayInputStream(serialized);
+                var in = new ObjectInputStream(bais)) {
+            var obj = in.readObject();
+            assertThat(obj).isInstanceOf(DummyResource.class);
             restored = (DummyResource) obj;
         }
-        assertThat(restored, not(sameInstance(challenge)));
+        assertThat(restored).isNotSameAs(challenge);
 
         // Make sure the restored object is not attached to a login
-        try {
-            restored.getLogin();
-            fail("was able to retrieve a session");
-        } catch (IllegalStateException ex) {
-            // must fail because we don't have a login in the restored object
-        }
+        assertThrows(IllegalStateException.class, restored::getLogin);
 
         // Rebind to login
         restored.rebind(login);
 
         // Make sure the new login is set
-        assertThat(restored.getLogin(), is(login));
+        assertThat(restored.getLogin()).isEqualTo(login);
     }
 
     /**
      * Test if a rebind attempt fails.
      */
-    @Test(expected = IllegalStateException.class)
-    public void testRebind() throws Exception {
-        Login login = TestUtils.login();
-        URL location = new URL("http://example.com/acme/resource");
+    @Test
+    public void testRebind() {
+        assertThrows(IllegalStateException.class, () -> {
+            var login = TestUtils.login();
+            var location = URI.create("http://example.com/acme/resource").toURL();
 
-        AcmeResource resource = new DummyResource(login, location);
-        assertThat(resource.getLogin(), is(login));
+            var resource = new DummyResource(login, location);
+            assertThat(resource.getLogin()).isEqualTo(login);
 
-        Login login2 = TestUtils.login();
-        resource.rebind(login2); // fails to rebind to another login
+            var login2 = TestUtils.login();
+            resource.rebind(login2); // fails to rebind to another login
+        });
     }
 
     /**
      * Minimum implementation of {@link AcmeResource}.
      */
     private static class DummyResource extends AcmeResource {
+        @Serial
         private static final long serialVersionUID = 7188822681353082472L;
         public DummyResource(Login login, URL location) {
             super(login, location);

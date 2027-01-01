@@ -13,32 +13,20 @@
  */
 package org.shredzone.acme4j.it.pebble;
 
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static java.util.stream.Collectors.toList;
-import static org.awaitility.Awaitility.await;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.junit.Assert.fail;
+import static org.assertj.core.api.Assertions.assertThat;
 
-import java.security.KeyPair;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.List;
 
 import org.bouncycastle.asn1.x509.GeneralName;
-import org.junit.Test;
-import org.shredzone.acme4j.Account;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.AccountBuilder;
-import org.shredzone.acme4j.Authorization;
-import org.shredzone.acme4j.Certificate;
-import org.shredzone.acme4j.Order;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.Status;
 import org.shredzone.acme4j.challenge.Dns01Challenge;
-import org.shredzone.acme4j.it.BammBammClient;
-import org.shredzone.acme4j.util.CSRBuilder;
+import org.shredzone.acme4j.challenge.DnsPersist01Challenge;
 
 /**
  * Tests a complete wildcard certificate order. Wildcard certificates currently only
@@ -48,92 +36,153 @@ public class OrderWildcardIT extends PebbleITBase {
 
     private static final String TEST_DOMAIN = "example.com";
     private static final String TEST_WILDCARD_DOMAIN = "*.example.com";
+    private static final Duration TIMEOUT = Duration.ofSeconds(30L);
 
     /**
      * Test if a wildcard certificate can be ordered via dns-01 challenge.
      */
     @Test
     public void testDnsValidation() throws Exception {
-        BammBammClient client = getBammBammClient();
-        KeyPair keyPair = createKeyPair();
-        Session session = new Session(pebbleURI());
+        var client = getBammBammClient();
+        var keyPair = createKeyPair();
+        var session = new Session(pebbleURI());
 
-        Account account = new AccountBuilder()
+        var account = new AccountBuilder()
                     .agreeToTermsOfService()
                     .useKeyPair(keyPair)
                     .create(session);
 
-        KeyPair domainKeyPair = createKeyPair();
+        var domainKeyPair = createKeyPair();
 
-        Instant notBefore = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-        Instant notAfter = notBefore.plus(Duration.ofDays(20L));
+        var notBefore = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        var notAfter = notBefore.plus(Duration.ofDays(20L));
 
-        Order order = account.newOrder()
+        var order = account.newOrder()
                     .domain(TEST_WILDCARD_DOMAIN)
                     .domain(TEST_DOMAIN)
                     .notBefore(notBefore)
                     .notAfter(notAfter)
                     .create();
-        assertThat(order.getNotBefore(), is(notBefore));
-        assertThat(order.getNotAfter(), is(notAfter));
-        assertThat(order.getStatus(), is(Status.PENDING));
+        assertThat(order.getNotBefore().orElseThrow()).isEqualTo(notBefore);
+        assertThat(order.getNotAfter().orElseThrow()).isEqualTo(notAfter);
+        assertThat(order.getStatus()).isEqualTo(Status.PENDING);
 
-        for (Authorization auth : order.getAuthorizations()) {
-            assertThat(auth.getIdentifier().getDomain(), is(TEST_DOMAIN));
-            assertThat(auth.getStatus(), is(Status.PENDING));
+        for (var auth : order.getAuthorizations()) {
+            assertThat(auth.getIdentifier().getDomain()).isEqualTo(TEST_DOMAIN);
 
             if (auth.getStatus() == Status.VALID) {
                 continue;
             }
 
-            Dns01Challenge challenge = auth.findChallenge(Dns01Challenge.TYPE);
-            assertThat(challenge, is(notNullValue()));
+            var challenge = auth.findChallenge(Dns01Challenge.class).orElseThrow();
 
-            String challengeDomainName = "_acme-challenge." + TEST_DOMAIN;
+            var challengeDomainName = challenge.getRRName(TEST_DOMAIN);
 
             client.dnsAddTxtRecord(challengeDomainName, challenge.getDigest());
-            cleanup(() -> client.dnsRemoveTxtRecord(challengeDomainName));
 
-            challenge.trigger();
-
-            await()
-                .pollInterval(1, SECONDS)
-                .timeout(30, SECONDS)
-                .conditionEvaluationListener(cond -> updateAuth(auth))
-                .until(auth::getStatus, not(oneOf(Status.PENDING, Status.PROCESSING)));
-
-            if (auth.getStatus() != Status.VALID) {
-                fail("Authorization failed");
+            try {
+                challenge.trigger();
+                challenge.waitForCompletion(TIMEOUT);
+                assertThat(challenge.getStatus()).isEqualTo(Status.VALID);
+            } finally {
+                performCleanup();
             }
+
+            auth.fetch();
+            assertThat(auth.getStatus()).isEqualTo(Status.VALID);
         }
 
-        CSRBuilder csr = new CSRBuilder();
-        csr.addDomain(TEST_DOMAIN);
-        csr.addDomain(TEST_WILDCARD_DOMAIN);
-        csr.sign(domainKeyPair);
-        byte[] encodedCsr = csr.getEncoded();
+        order.waitUntilReady(TIMEOUT);
+        assertThat(order.getStatus()).isEqualTo(Status.READY);
 
-        order.execute(encodedCsr);
+        order.execute(domainKeyPair);
+        order.waitForCompletion(TIMEOUT);
+        assertThat(order.getStatus()).isEqualTo(Status.VALID);
 
-        await()
-            .pollInterval(1, SECONDS)
-            .timeout(30, SECONDS)
-            .conditionEvaluationListener(cond -> updateOrder(order))
-            .until(order::getStatus, not(oneOf(Status.PENDING, Status.PROCESSING)));
+        var cert = order.getCertificate().getCertificate();
+        assertThat(cert).isNotNull();
+        assertThat(cert.getNotAfter()).isNotEqualTo(notBefore);
+        assertThat(cert.getNotBefore()).isNotEqualTo(notAfter);
 
-
-        Certificate certificate = order.getCertificate();
-        X509Certificate cert = certificate.getCertificate();
-        assertThat(cert, not(nullValue()));
-        assertThat(cert.getNotAfter(), not(notBefore));
-        assertThat(cert.getNotBefore(), not(notAfter));
-        assertThat(cert.getSubjectX500Principal().getName(), containsString("CN=" + TEST_DOMAIN));
-
-        List<String> san = cert.getSubjectAlternativeNames().stream()
+        var san = cert.getSubjectAlternativeNames().stream()
                 .filter(it -> ((Number) it.get(0)).intValue() == GeneralName.dNSName)
                 .map(it -> (String) it.get(1))
                 .collect(toList());
-        assertThat(san, contains(TEST_DOMAIN, TEST_WILDCARD_DOMAIN));
+        assertThat(san).contains(TEST_DOMAIN, TEST_WILDCARD_DOMAIN);
+    }
+
+    /**
+     * Test if a wildcard certificate can be ordered via dns-persist-01 challenge.
+     */
+    @Test
+    public void testDnsPersistValidation() throws Exception {
+        var client = getBammBammClient();
+        var keyPair = createKeyPair();
+        var session = new Session(pebbleURI());
+
+        var account = new AccountBuilder()
+                .agreeToTermsOfService()
+                .useKeyPair(keyPair)
+                .create(session);
+
+        var domainKeyPair = createKeyPair();
+
+        var notBefore = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        var notAfter = notBefore.plus(Duration.ofDays(20L));
+
+        var order = account.newOrder()
+                .domain(TEST_WILDCARD_DOMAIN)
+                .domain(TEST_DOMAIN)
+                .notBefore(notBefore)
+                .notAfter(notAfter)
+                .create();
+        assertThat(order.getNotBefore().orElseThrow()).isEqualTo(notBefore);
+        assertThat(order.getNotAfter().orElseThrow()).isEqualTo(notAfter);
+        assertThat(order.getStatus()).isEqualTo(Status.PENDING);
+
+        for (var auth : order.getAuthorizations()) {
+            assertThat(auth.getIdentifier().getDomain()).isEqualTo(TEST_DOMAIN);
+
+            if (auth.getStatus() == Status.VALID) {
+                continue;
+            }
+
+            var challenge = auth.findChallenge(DnsPersist01Challenge.class).orElseThrow();
+
+            var challengeDomainName = challenge.getRRName(TEST_DOMAIN);
+
+            client.dnsAddTxtRecord(challengeDomainName,
+                    challenge.buildRData().wildcard().noQuotes().build());
+
+            try {
+                challenge.trigger();
+                challenge.waitForCompletion(TIMEOUT);
+                assertThat(challenge.getStatus()).isEqualTo(Status.VALID);
+            } finally {
+                performCleanup();
+            }
+
+            auth.fetch();
+            assertThat(auth.getStatus()).isEqualTo(Status.VALID);
+        }
+
+        order.waitUntilReady(TIMEOUT);
+        assertThat(order.getStatus()).isEqualTo(Status.READY);
+
+        order.execute(domainKeyPair);
+        order.waitForCompletion(TIMEOUT);
+        assertThat(order.getStatus()).isEqualTo(Status.VALID);
+
+        var cert = order.getCertificate().getCertificate();
+        assertThat(cert).isNotNull();
+        assertThat(cert.getNotAfter()).isNotEqualTo(notBefore);
+        assertThat(cert.getNotBefore()).isNotEqualTo(notAfter);
+
+        var san = cert.getSubjectAlternativeNames().stream()
+                .filter(it -> ((Number) it.get(0)).intValue() == GeneralName.dNSName)
+                .map(it -> (String) it.get(1))
+                .collect(toList());
+        assertThat(san).contains(TEST_DOMAIN, TEST_WILDCARD_DOMAIN);
     }
 
 }

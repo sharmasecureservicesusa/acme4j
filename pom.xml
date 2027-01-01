@@ -19,7 +19,7 @@
 
     <groupId>org.shredzone.acme4j</groupId>
     <artifactId>acme4j</artifactId>
-    <version>2.13-SNAPSHOT</version>
+    <version>5.1.1-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>acme4j</name>
@@ -34,14 +34,14 @@
         </license>
     </licenses>
     <scm>
-        <url>https://github.com/shred/acme4j/</url>
-        <connection>scm:git:git@github.com:shred/acme4j.git</connection>
-        <developerConnection>scm:git:git@github.com:shred/acme4j.git</developerConnection>
+        <url>https://codefloe.com/shred/acme4j/</url>
+        <connection>scm:git:git@codefloe.com:shred/acme4j.git</connection>
+        <developerConnection>scm:git:git@codefloe.com:shred/acme4j.git</developerConnection>
       <tag>HEAD</tag>
   </scm>
     <issueManagement>
-        <system>GitHub</system>
-        <url>https://github.com/shred/acme4j/issues</url>
+        <system>CodeFloe</system>
+        <url>https://codefloe.com/shred/acme4j/issues</url>
     </issueManagement>
     <developers>
         <developer>
@@ -51,18 +51,18 @@
     </developers>
 
     <properties>
-        <bouncycastle.version>1.69</bouncycastle.version>
-        <httpclient.version>4.5.13</httpclient.version>
-        <javax.mail.version>1.6.2</javax.mail.version>
-        <jose4j.version>0.7.8</jose4j.version>
-        <slf4j.version>1.7.31</slf4j.version>
+        <bouncycastle.version>1.83</bouncycastle.version>
+        <httpclient.version>4.5.14</httpclient.version>
+        <jakarta.mail.version>2.0.5</jakarta.mail.version>
+        <jose4j.version>0.9.6</jose4j.version>
+        <junit.version>5.14.3</junit.version>
+        <slf4j.version>2.0.17</slf4j.version>
         <project.build.sourceEncoding>utf-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>utf-8</project.reporting.outputEncoding>
     </properties>
 
     <modules>
         <module>acme4j-client</module>
-        <module>acme4j-utils</module>
         <module>acme4j-smime</module>
         <module>acme4j-example</module>
         <module>acme4j-it</module>
@@ -73,37 +73,15 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.8.1</version>
+                <version>3.14.1</version>
                 <configuration>
-                    <release>8</release>
+                    <release>17</release>
                 </configuration>
-                <executions>
-                    <execution>
-                        <id>default-compile</id>
-                        <configuration>
-                            <release>9</release>
-                        </configuration>
-                    </execution>
-                    <execution>
-                        <id>base-compile</id>
-                        <goals>
-                            <goal>compile</goal>
-                        </goals>
-                        <configuration>
-                            <excludes>
-                                <exclude>module-info.java</exclude>
-                            </excludes>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
             <plugin>
                 <groupId>com.github.spotbugs</groupId>
                 <artifactId>spotbugs-maven-plugin</artifactId>
-                <version>4.2.3</version>
-                <configuration>
-                    <excludeFilterFile>src/config/spotbugs-exclude.xml</excludeFilterFile>
-                </configuration>
+                <version>4.9.8.2</version>
                 <executions>
                     <execution>
                         <goals>
@@ -115,17 +93,17 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.0.0-M5</version>
+                <version>3.5.4</version>
                 <configuration combine.children="append">
                     <parallel>classes</parallel>
                     <threadCount>10</threadCount>
-                    <excludedGroups>java.net.HttpURLConnection</excludedGroups>
+                    <excludedGroups>requires-network</excludedGroups>
                 </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-failsafe-plugin</artifactId>
-                <version>2.22.2</version>
+                <version>3.5.4</version>
                 <executions>
                     <execution>
                         <goals>
@@ -138,7 +116,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
-                <version>3.2.0</version>
+                <version>3.5.0</version>
                 <configuration>
                     <excludes>
                         <exclude>**/.gitignore</exclude>
@@ -148,7 +126,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-release-plugin</artifactId>
-                <version>2.5.3</version>
+                <version>3.3.1</version>
                 <configuration>
                     <autoVersionSubmodules>true</autoVersionSubmodules>
                     <tagNameFormat>v@{project.version}</tagNameFormat>
@@ -159,7 +137,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-source-plugin</artifactId>
-                <version>3.2.1</version>
+                <version>3.4.0</version>
                 <executions>
                     <execution>
                         <id>attach-sources</id>
@@ -171,18 +149,56 @@
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-gpg-plugin</artifactId>
+                <version>3.2.8</version>
+                <executions>
+                    <execution>
+                        <id>sign-artifacts</id>
+                        <phase>deploy</phase>
+                        <goals>
+                            <goal>sign</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.sonatype.central</groupId>
+                <artifactId>central-publishing-maven-plugin</artifactId>
+                <version>0.10.0</version>
+                <extensions>true</extensions>
+                <configuration>
+                    <publishingServerId>central</publishingServerId>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-javadoc-plugin</artifactId>
-                <version>3.2.0</version>
+                <version>3.12.0</version>
                 <configuration>
                     <doclint>syntax,reference</doclint>
                     <linksource>true</linksource>
                     <locale>en</locale>
+                    <tags>
+                        <tag>
+                            <name>draft</name>
+                            <placement>a</placement>
+                            <head>Draft:</head>
+                        </tag>
+                    </tags>
                 </configuration>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.shredzone.maven</groupId>
                 <artifactId>mkdocs-maven-plugin</artifactId>
-                <version>1.0</version>
+                <version>1.2</version>
                 <configuration>
                     <outputDirectory>${project.build.directory}/site</outputDirectory>
                 </configuration>
@@ -193,7 +209,7 @@
         <dependency>
             <groupId>com.github.spotbugs</groupId>
             <artifactId>spotbugs-annotations</artifactId>
-            <version>4.3.0</version>
+            <version>4.9.8</version>
             <optional>true</optional>
             <exclusions>
                 <exclusion>
@@ -203,34 +219,34 @@
             </exclusions>
         </dependency>
         <dependency>
-            <groupId>junit</groupId>
-            <artifactId>junit</artifactId>
-            <version>4.13.2</version>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>
-            <groupId>org.hamcrest</groupId>
-            <artifactId>hamcrest</artifactId>
-            <version>2.2</version>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <version>3.27.7</version>
             <scope>test</scope>
         </dependency>
-
         <dependency>
-            <groupId>uk.co.datumedge</groupId>
-            <artifactId>hamcrest-json</artifactId>
-            <version>0.2</version>
+            <groupId>net.javacrumbs.json-unit</groupId>
+            <artifactId>json-unit-assertj</artifactId>
+            <version>5.1.1</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.mockito</groupId>
             <artifactId>mockito-core</artifactId>
-            <version>3.11.2</version>
+            <version>5.23.0</version>
             <scope>test</scope>
         </dependency>
         <dependency>
-            <groupId>org.awaitility</groupId>
-            <artifactId>awaitility</artifactId>
-            <version>4.1.0</version>
+            <!-- Pinned to 3.2.0 until https://github.com/wiremock/wiremock/issues/2480 is resolved -->
+            <groupId>org.wiremock</groupId>
+            <artifactId>wiremock</artifactId>
+            <version>3.2.0</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

@@ -14,19 +14,16 @@
 package org.shredzone.acme4j.connector;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME;
-import static java.util.Collections.singletonList;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.junit.Assert.fail;
-import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.*;
+import static java.time.temporal.ChronoUnit.SECONDS;
+import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static net.javacrumbs.jsonunit.assertj.JsonAssertions.assertThatJson;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.shredzone.acme4j.toolbox.TestUtils.getResourceAsByteArray;
 import static org.shredzone.acme4j.toolbox.TestUtils.url;
-import static uk.co.datumedge.hamcrest.json.SameJSONAs.sameJSONAs;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -36,91 +33,92 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
 
+import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
+import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import org.jose4j.jws.JsonWebSignature;
 import org.jose4j.jwx.CompactSerializer;
-import org.junit.Before;
-import org.junit.Test;
-import org.mockito.ArgumentMatchers;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 import org.shredzone.acme4j.exception.AcmeRateLimitedException;
-import org.shredzone.acme4j.exception.AcmeRetryAfterException;
 import org.shredzone.acme4j.exception.AcmeServerException;
 import org.shredzone.acme4j.exception.AcmeUnauthorizedException;
 import org.shredzone.acme4j.exception.AcmeUserActionRequiredException;
-import org.shredzone.acme4j.provider.AcmeProvider;
 import org.shredzone.acme4j.toolbox.AcmeUtils;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
+import org.shredzone.acme4j.toolbox.JoseUtils;
 import org.shredzone.acme4j.toolbox.TestUtils;
 
 /**
  * Unit tests for {@link DefaultConnection}.
  */
+@WireMockTest
 public class DefaultConnectionTest {
 
     private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
+    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.UTC);
+    private static final String DIRECTORY_PATH = "/dir";
+    private static final String NEW_NONCE_PATH = "/newNonce";
+    private static final String REQUEST_PATH = "/test/test";
+    private static final String TEST_ACCEPT_LANGUAGE = "ja-JP,ja;q=0.8,*;q=0.1";
+    private static final String TEST_ACCEPT_CHARSET = "utf-8";
+    private static final String TEST_USER_AGENT_PATTERN = "^acme4j/.*$";
 
-    private final URL requestUrl = TestUtils.url("http://example.com/acme/");
     private final URL accountUrl = TestUtils.url(TestUtils.ACCOUNT_URL);
-    private HttpURLConnection mockUrlConnection;
-    private HttpConnector mockHttpConnection;
     private Session session;
     private Login login;
     private KeyPair keyPair;
+    private String baseUrl;
+    private URL directoryUrl;
+    private URL newNonceUrl;
+    private URL requestUrl;
 
-    @Before
-    public void setup() throws AcmeException, IOException {
-        mockUrlConnection = mock(HttpURLConnection.class);
+    @BeforeEach
+    public void setup(WireMockRuntimeInfo wmRuntimeInfo) throws Exception {
+        baseUrl = wmRuntimeInfo.getHttpBaseUrl();
+        directoryUrl = URI.create(baseUrl + DIRECTORY_PATH).toURL();
+        newNonceUrl = URI.create(baseUrl + NEW_NONCE_PATH).toURL();
+        requestUrl = URI.create(baseUrl + REQUEST_PATH).toURL();
 
-        mockHttpConnection = mock(HttpConnector.class);
-        when(mockHttpConnection.openConnection(same(requestUrl), any())).thenReturn(mockUrlConnection);
-
-        final AcmeProvider mockProvider = mock(AcmeProvider.class);
-        when(mockProvider.directory(
-                        ArgumentMatchers.any(Session.class),
-                        ArgumentMatchers.eq(URI.create(TestUtils.ACME_SERVER_URI))))
-            .thenReturn(TestUtils.getJSON("directory"));
-
-        session = TestUtils.session(mockProvider);
+        session = new Session(directoryUrl.toURI());
         session.setLocale(Locale.JAPAN);
 
         keyPair = TestUtils.createKeyPair();
 
         login = session.login(accountUrl, keyPair);
+
+        var directory = new JSONBuilder();
+        directory.put("newNonce", newNonceUrl);
+
+        stubFor(get(DIRECTORY_PATH).willReturn(okJson(directory.toString())));
     }
 
     /**
-     * Test that {@link DefaultConnection#getNonce()} returns {@code null} if there is no
+     * Test that {@link DefaultConnection#getNonce()} is empty if there is no
      * {@code Replay-Nonce} header.
      */
     @Test
-    public void testNoNonceFromHeader() {
-        when(mockUrlConnection.getHeaderField("Replay-Nonce")).thenReturn(null);
+    public void testNoNonceFromHeader() throws AcmeException {
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(ok()));
 
-        assertThat(session.getNonce(), is(nullValue()));
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getNonce(), is(nullValue()));
+        try (var nonceHolder = session.lockNonce(); var conn = session.connect()) {
+            assertThat(nonceHolder.getNonce()).isNull();
+            conn.sendRequest(directoryUrl, session, null);
+            assertThat(conn.getNonce()).isEmpty();
         }
-
-        verify(mockUrlConnection).getHeaderField("Replay-Nonce");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     /**
@@ -128,17 +126,70 @@ public class DefaultConnectionTest {
      * header correctly.
      */
     @Test
-    public void testGetNonceFromHeader() {
-        when(mockUrlConnection.getHeaderField("Replay-Nonce"))
-                .thenReturn(TestUtils.DUMMY_NONCE);
+    public void testGetNonceFromHeader() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", TestUtils.DUMMY_NONCE)
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getNonce(), is(TestUtils.DUMMY_NONCE));
+        try (var nonceHolder = session.lockNonce(); var conn = session.connect()) {
+            assertThat(nonceHolder.getNonce()).isNull();
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getNonce().orElseThrow()).isEqualTo(TestUtils.DUMMY_NONCE);
+            assertThat(nonceHolder.getNonce()).isEqualTo(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection).getHeaderField("Replay-Nonce");
-        verifyNoMoreInteractions(mockUrlConnection);
+        verify(getRequestedFor(urlEqualTo(REQUEST_PATH)));
+    }
+
+    /**
+     * Test that {@link DefaultConnection#getNonce()} handles fails correctly.
+     */
+    @Test
+    public void testGetNonceFromHeaderFailed() throws AcmeException {
+        var retryAfter = Instant.now().plusSeconds(30L).truncatedTo(SECONDS);
+
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_UNAVAILABLE)
+                .withHeader("Content-Type", "application/problem+json")
+                // do not send a body here because it is a HEAD request!
+        ));
+
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isNull();
+
+            assertThatExceptionOfType(AcmeException.class).isThrownBy(() -> {
+                try (var conn = session.connect()) {
+                    conn.resetNonce(session);
+                }
+            });
+        }
+
+        verify(headRequestedFor(urlEqualTo(NEW_NONCE_PATH)));
+    }
+
+    /**
+     * Test that {@link DefaultConnection#getNonce()} handles a general HTTP error
+     * correctly.
+     */
+    @Test
+    public void testGetNonceFromHeaderHttpError() {
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_INTERNAL_ERROR)
+                // do not send a body here because it is a HEAD request!
+        ));
+
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isNull();
+
+            var ex = assertThrows(AcmeException.class, () -> {
+                try (var conn = session.connect()) {
+                    conn.resetNonce(session);
+                }
+            });
+            assertThat(ex.getMessage()).isEqualTo("Server responded with HTTP 500 while trying to retrieve a nonce");
+        }
+
+        verify(headRequestedFor(urlEqualTo(NEW_NONCE_PATH)));
     }
 
     /**
@@ -147,20 +198,21 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testInvalidNonceFromHeader() {
-        String badNonce = "#$%&/*+*#'";
+        var badNonce = "#$%&/*+*#'";
 
-        when(mockUrlConnection.getHeaderField("Replay-Nonce")).thenReturn(badNonce);
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", badNonce)
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            conn.getNonce();
-            fail("Expected to fail");
-        } catch (AcmeProtocolException ex) {
-            assertThat(ex.getMessage(), org.hamcrest.Matchers.startsWith("Invalid replay nonce"));
-        }
+        var ex = assertThrows(AcmeProtocolException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendRequest(requestUrl, session, null);
+                conn.getNonce();
+            }
+        });
+        assertThat(ex.getMessage()).startsWith("Invalid replay nonce");
 
-        verify(mockUrlConnection).getHeaderField("Replay-Nonce");
-        verifyNoMoreInteractions(mockUrlConnection);
+        verify(getRequestedFor(urlEqualTo(REQUEST_PATH)));
     }
 
     /**
@@ -168,39 +220,39 @@ public class DefaultConnectionTest {
      * new-nonce resource and a HEAD request.
      */
     @Test
-    public void testResetNonce() throws AcmeException, IOException {
-        when(mockHttpConnection.openConnection(eq(new URL("https://example.com/acme/new-nonce")), any()))
-                .thenReturn(mockUrlConnection);
-        when(mockUrlConnection.getResponseCode())
-                .thenReturn(HttpURLConnection.HTTP_NO_CONTENT);
+    public void testResetNonceSucceedsIfNoncePresent() throws AcmeException {
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", TestUtils.DUMMY_NONCE)
+        ));
 
-        assertThat(session.getNonce(), is(nullValue()));
+        try (var nonceHolder = session.lockNonce(); var conn = session.connect()) {
+            assertThat(nonceHolder.getNonce()).isNull();
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
             conn.resetNonce(session);
-            fail("missing Replay-Nonce header not detected");
-        } catch (AcmeProtocolException ex) {
-            // expected
+
+            assertThat(nonceHolder.getNonce()).isEqualTo(TestUtils.DUMMY_NONCE);
         }
+    }
 
-        assertThat(session.getNonce(), is(nullValue()));
+    /**
+     * Test that {@link DefaultConnection#resetNonce(Session)} throws an exception if
+     * there is no nonce header.
+     */
+    @Test
+    public void testResetNonceThrowsException() {
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(ok()));
 
-        when(mockUrlConnection.getHeaderField("Replay-Nonce"))
-                .thenReturn(TestUtils.DUMMY_NONCE);
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isNull();
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.resetNonce(session);
+            assertThrows(AcmeProtocolException.class, () -> {
+                try (var conn = session.connect()) {
+                    conn.resetNonce(session);
+                }
+            });
+
+            assertThat(nonceHolder.getNonce()).isNull();
         }
-
-        assertThat(session.getNonce(), is(TestUtils.DUMMY_NONCE));
-
-        verify(mockUrlConnection, atLeastOnce()).setRequestMethod("HEAD");
-        verify(mockUrlConnection, atLeastOnce()).setRequestProperty("Accept-Language", "ja-JP");
-        verify(mockUrlConnection, atLeastOnce()).connect();
-        verify(mockUrlConnection, atLeastOnce()).getResponseCode();
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Replay-Nonce");
-        verify(mockUrlConnection, atLeastOnce()).getHeaderFields();
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     /**
@@ -208,18 +260,15 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testGetAbsoluteLocation() throws Exception {
-        when(mockUrlConnection.getHeaderField("Location")).thenReturn("https://example.com/otherlocation");
-        when(mockUrlConnection.getURL()).thenReturn(new URL("https://example.org/acme"));
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Location", "https://example.com/otherlocation")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            URL location = conn.getLocation();
-            assertThat(location, is(new URL("https://example.com/otherlocation")));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            var location = conn.getLocation();
+            assertThat(location).isEqualTo(URI.create("https://example.com/otherlocation").toURL());
         }
-
-        verify(mockUrlConnection).getHeaderField("Location");
-        verify(mockUrlConnection).getURL();
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     /**
@@ -227,18 +276,15 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testGetRelativeLocation() throws Exception {
-        when(mockUrlConnection.getHeaderField("Location")).thenReturn("/otherlocation");
-        when(mockUrlConnection.getURL()).thenReturn(new URL("https://example.org/acme"));
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Location", "/otherlocation")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            URL location = conn.getLocation();
-            assertThat(location, is(new URL("https://example.org/otherlocation")));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            var location = conn.getLocation();
+            assertThat(location).isEqualTo(URI.create(baseUrl + "/otherlocation").toURL());
         }
-
-        verify(mockUrlConnection).getHeaderField("Location");
-        verify(mockUrlConnection).getURL();
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     /**
@@ -246,24 +292,18 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testGetLink() throws Exception {
-        Map<String, List<String>> headers = new HashMap<>();
-        headers.put("Content-Type", singletonList("application/json"));
-        headers.put("Location", singletonList("https://example.com/acme/acct/asdf"));
-        headers.put("Link", Arrays.asList(
-                        "<https://example.com/acme/new-authz>;rel=\"next\"",
-                        "</recover-acct>;rel=recover",
-                        "<https://example.com/acme/terms>; rel=\"terms-of-service\""
-                    ));
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Link", "<https://example.com/acme/new-authz>;rel=\"next\"")
+                .withHeader("Link", "</recover-acct>;rel=recover")
+                .withHeader("Link", "<https://example.com/acme/terms>; rel=\"terms-of-service\"")
+        ));
 
-        when(mockUrlConnection.getHeaderFields()).thenReturn(headers);
-        when(mockUrlConnection.getURL()).thenReturn(new URL("https://example.org/acme"));
-
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getLinks("next"), containsInAnyOrder(new URL("https://example.com/acme/new-authz")));
-            assertThat(conn.getLinks("recover"), containsInAnyOrder(new URL("https://example.org/recover-acct")));
-            assertThat(conn.getLinks("terms-of-service"), containsInAnyOrder(new URL("https://example.com/acme/terms")));
-            assertThat(conn.getLinks("secret-stuff"), is(empty()));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getLinks("next")).containsExactly(URI.create("https://example.com/acme/new-authz").toURL());
+            assertThat(conn.getLinks("recover")).containsExactly(URI.create(baseUrl + "/recover-acct").toURL());
+            assertThat(conn.getLinks("terms-of-service")).containsExactly(URI.create("https://example.com/acme/terms").toURL());
+            assertThat(conn.getLinks("secret-stuff")).isEmpty();
         }
     }
 
@@ -271,26 +311,41 @@ public class DefaultConnectionTest {
      * Test that multiple link headers are evaluated.
      */
     @Test
-    public void testGetMultiLink() {
-        URL baseUrl = url("https://example.com/acme/request/1234");
+    public void testGetMultiLink() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Link", "<https://example.com/acme/terms1>; rel=\"terms-of-service\"")
+                .withHeader("Link", "<https://example.com/acme/terms2>; rel=\"terms-of-service\"")
+                .withHeader("Link", "<../terms3>; rel=\"terms-of-service\"")
+        ));
 
-        Map<String, List<String>> headers = new HashMap<>();
-        headers.put("Link", Arrays.asList(
-                        "<https://example.com/acme/terms1>; rel=\"terms-of-service\"",
-                        "<https://example.com/acme/terms2>; rel=\"terms-of-service\"",
-                        "<../terms3>; rel=\"terms-of-service\""
-                    ));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getLinks("terms-of-service")).containsExactlyInAnyOrder(
+                    url("https://example.com/acme/terms1"),
+                    url("https://example.com/acme/terms2"),
+                    url(baseUrl + "/terms3")
+            );
+        }
+    }
 
-        when(mockUrlConnection.getHeaderFields()).thenReturn(headers);
-        when(mockUrlConnection.getURL()).thenReturn(baseUrl);
+    /**
+     * Test that link headers with multiple header fields are evaluated
+     */
+    @Test
+    public void testGetMultiHeaderFieldLink() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Link", "<https://example.com/acme/terms1>; rel=\"terms-of-service\"; title=\"Please Read\"")
+                .withHeader("Link", "<https://example.com/acme/terms2>; title=\"Please read and accept\"; rel=\"terms-of-service\"")
+                .withHeader("Link", "<../terms3>;  anchor=\"foo\";  rel=\"terms-of-service\" ; title=\"More ToS to read\"")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getLinks("terms-of-service"), containsInAnyOrder(
-                        url("https://example.com/acme/terms1"),
-                        url("https://example.com/acme/terms2"),
-                        url("https://example.com/acme/terms3")
-            ));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getLinks("terms-of-service")).containsExactlyInAnyOrder(
+                    url("https://example.com/acme/terms1"),
+                    url("https://example.com/acme/terms2"),
+                    url(baseUrl + "/terms3")
+            );
         }
     }
 
@@ -298,13 +353,12 @@ public class DefaultConnectionTest {
      * Test that no link headers are properly handled.
      */
     @Test
-    public void testGetNoLink() {
-        Map<String, List<String>> headers = Collections.emptyMap();
-        when(mockUrlConnection.getHeaderFields()).thenReturn(headers);
+    public void testGetNoLink() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getLinks("something"), is(empty()));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getLinks("something")).isEmpty();
         }
     }
 
@@ -312,402 +366,313 @@ public class DefaultConnectionTest {
      * Test that no Location header returns {@code null}.
      */
     @Test
-    public void testNoLocation() {
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            URL location = conn.getLocation();
-            assertThat(location, is(nullValue()));
+    public void testNoLocation() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()));
+
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThatExceptionOfType(AcmeProtocolException.class)
+                    .isThrownBy(conn::getLocation);
         }
 
-        verify(mockUrlConnection).getHeaderField("Location");
-        verifyNoMoreInteractions(mockUrlConnection);
+        verify(getRequestedFor(urlEqualTo(REQUEST_PATH)));
     }
 
     /**
      * Test if Retry-After header with absolute date is correctly parsed.
      */
     @Test
-    public void testHandleRetryAfterHeaderDate() throws AcmeException, IOException {
-        Instant retryDate = Instant.now().plus(Duration.ofHours(10)).truncatedTo(ChronoUnit.MILLIS);
-        String retryMsg = "absolute date";
+    public void testHandleRetryAfterHeaderDate() throws AcmeException {
+        var retryDate = Instant.now().plus(Duration.ofHours(10)).truncatedTo(SECONDS);
 
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getHeaderField("Retry-After")).thenReturn(retryDate.toString());
-        when(mockUrlConnection.getHeaderFieldDate("Retry-After", 0L)).thenReturn(retryDate.toEpochMilli());
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Retry-After", DATE_FORMATTER.format(retryDate))
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            conn.handleRetryAfter(retryMsg);
-            fail("no AcmeRetryAfterException was thrown");
-        } catch (AcmeRetryAfterException ex) {
-            assertThat(ex.getRetryAfter(), is(retryDate));
-            assertThat(ex.getMessage(), is(retryMsg));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getRetryAfter()).hasValue(retryDate);
         }
-
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Retry-After");
     }
 
     /**
      * Test if Retry-After header with relative timespan is correctly parsed.
      */
     @Test
-    public void testHandleRetryAfterHeaderDelta() throws AcmeException, IOException {
-        int delta = 10 * 60 * 60;
-        long now = System.currentTimeMillis();
-        String retryMsg = "relative time";
+    public void testHandleRetryAfterHeaderDelta() throws AcmeException {
+        var delta = 10 * 60 * 60;
+        var now = Instant.now().truncatedTo(SECONDS);
+        var retryMsg = "relative time";
 
-        when(mockUrlConnection.getResponseCode())
-                .thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getHeaderField("Retry-After"))
-                .thenReturn(String.valueOf(delta));
-        when(mockUrlConnection.getHeaderFieldDate(
-                        ArgumentMatchers.eq("Date"),
-                        ArgumentMatchers.anyLong()))
-                .thenReturn(now);
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Retry-After", String.valueOf(delta))
+                .withHeader("Date", DATE_FORMATTER.format(now))
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            conn.handleRetryAfter(retryMsg);
-            fail("no AcmeRetryAfterException was thrown");
-        } catch (AcmeRetryAfterException ex) {
-            assertThat(ex.getRetryAfter(), is(Instant.ofEpochMilli(now).plusSeconds(delta)));
-            assertThat(ex.getMessage(), is(retryMsg));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getRetryAfter()).hasValue(now.plusSeconds(delta));
         }
-
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Retry-After");
     }
 
     /**
      * Test if no Retry-After header is correctly handled.
      */
     @Test
-    public void testHandleRetryAfterHeaderNull() throws AcmeException, IOException {
-        when(mockUrlConnection.getResponseCode())
-                .thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getHeaderField("Retry-After"))
-                .thenReturn(null);
+    public void testHandleRetryAfterHeaderNull() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Date", DATE_FORMATTER.format(Instant.now()))
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            conn.handleRetryAfter("no header");
-        } catch (AcmeRetryAfterException ex) {
-            fail("an AcmeRetryAfterException was thrown");
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getRetryAfter()).isEmpty();
         }
 
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Retry-After");
+        verify(getRequestedFor(urlEqualTo(REQUEST_PATH)));
     }
 
     /**
-     * Test if missing retry-after header is correctly handled.
+     * Test if no exception is thrown on a standard request.
      */
     @Test
-    public void testHandleRetryAfterNotAccepted() throws AcmeException, IOException {
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
+    public void testAccept() throws AcmeException {
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withBody("")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            conn.handleRetryAfter("http ok");
-        } catch (AcmeRetryAfterException ex) {
-            fail("an AcmeRetryAfterException was thrown");
-        }
-    }
-
-    /**
-     * Test if an {@link AcmeServerException} is thrown on an acme problem.
-     */
-    @Test
-    public void testAccept() throws Exception {
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getOutputStream()).thenReturn(new ByteArrayOutputStream());
-
-        session.setNonce(TestUtils.DUMMY_NONCE);
-
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            int rc = conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
-            assertThat(rc, is(HttpURLConnection.HTTP_OK));
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection).getResponseCode();
+        try (var conn = session.connect()) {
+            var rc = conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
+            assertThat(rc).isEqualTo(HttpURLConnection.HTTP_OK);
+        }
+
+        verify(postRequestedFor(urlEqualTo(REQUEST_PATH)));
     }
 
     /**
      * Test if an {@link AcmeServerException} is thrown on an acme problem.
      */
     @Test
-    public void testAcceptThrowsException() throws Exception {
-        String jsonData = "{\"type\":\"urn:ietf:params:acme:error:unauthorized\",\"detail\":\"Invalid response: 404\"}";
+    public void testAcceptThrowsException() {
+        var problem = new JSONBuilder();
+        problem.put("type", "urn:ietf:params:acme:error:unauthorized");
+        problem.put("detail", "Invalid response: 404");
 
-        when(mockUrlConnection.getHeaderField("Content-Type")).thenReturn("application/problem+json");
-        when(mockUrlConnection.getContentLength()).thenReturn(jsonData.length());
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_FORBIDDEN);
-        when(mockUrlConnection.getOutputStream()).thenReturn(new ByteArrayOutputStream());
-        when(mockUrlConnection.getErrorStream()).thenReturn(new ByteArrayInputStream(jsonData.getBytes(UTF_8)));
-        when(mockUrlConnection.getURL()).thenReturn(url("https://example.com/acme/1"));
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_FORBIDDEN)
+                .withHeader("Content-Type", "application/problem+json")
+                .withBody(problem.toString())
+        ));
 
-        session.setNonce(TestUtils.DUMMY_NONCE);
-
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
-            fail("Expected to fail");
-        } catch (AcmeUnauthorizedException ex) {
-            assertThat(ex.getType(), is(URI.create("urn:ietf:params:acme:error:unauthorized")));
-            assertThat(ex.getMessage(), is("Invalid response: 404"));
-        } catch (AcmeException ex) {
-            fail("Expected an AcmeUnauthorizedException");
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Content-Type");
-        verify(mockUrlConnection, atLeastOnce()).getResponseCode();
-        verify(mockUrlConnection).getContentLength();
-        verify(mockUrlConnection).getErrorStream();
-        verify(mockUrlConnection).getURL();
+        var ex = assertThrows(AcmeException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
+            }
+        });
+
+        assertThat(ex).isInstanceOf(AcmeUnauthorizedException.class);
+        assertThat(((AcmeUnauthorizedException) ex).getType())
+                .isEqualTo(URI.create("urn:ietf:params:acme:error:unauthorized"));
+        assertThat(ex.getMessage()).isEqualTo("Invalid response: 404");
     }
 
     /**
      * Test if an {@link AcmeUserActionRequiredException} is thrown on an acme problem.
      */
     @Test
-    public void testAcceptThrowsUserActionRequiredException() throws Exception {
-        String jsonData = "{\"type\":\"urn:ietf:params:acme:error:userActionRequired\",\"detail\":\"Accept the TOS\"}";
+    public void testAcceptThrowsUserActionRequiredException() {
+        var problem = new JSONBuilder();
+        problem.put("type", "urn:ietf:params:acme:error:userActionRequired");
+        problem.put("detail", "Accept the TOS");
 
-        Map<String, List<String>> linkHeader = new HashMap<>();
-        linkHeader.put("Link", singletonList("<https://example.com/tos.pdf>; rel=\"terms-of-service\""));
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_FORBIDDEN)
+                .withHeader("Content-Type", "application/problem+json")
+                .withHeader("Link", "<https://example.com/tos.pdf>; rel=\"terms-of-service\"")
+                .withBody(problem.toString())
+        ));
 
-        when(mockUrlConnection.getHeaderField("Content-Type")).thenReturn("application/problem+json");
-        when(mockUrlConnection.getContentLength()).thenReturn(jsonData.length());
-        when(mockUrlConnection.getHeaderFields()).thenReturn(linkHeader);
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_FORBIDDEN);
-        when(mockUrlConnection.getOutputStream()).thenReturn(new ByteArrayOutputStream());
-        when(mockUrlConnection.getErrorStream()).thenReturn(new ByteArrayInputStream(jsonData.getBytes(UTF_8)));
-        when(mockUrlConnection.getURL()).thenReturn(url("https://example.com/acme/1"));
-
-        session.setNonce(TestUtils.DUMMY_NONCE);
-
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
-            fail("Expected to fail");
-        } catch (AcmeUserActionRequiredException ex) {
-            assertThat(ex.getType(), is(URI.create("urn:ietf:params:acme:error:userActionRequired")));
-            assertThat(ex.getMessage(), is("Accept the TOS"));
-            assertThat(ex.getTermsOfServiceUri(), is(URI.create("https://example.com/tos.pdf")));
-        } catch (AcmeException ex) {
-            fail("Expected an AcmeUserActionRequiredException");
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Content-Type");
-        verify(mockUrlConnection, atLeastOnce()).getHeaderFields();
-        verify(mockUrlConnection, atLeastOnce()).getResponseCode();
-        verify(mockUrlConnection).getErrorStream();
-        verify(mockUrlConnection).getContentLength();
-        verify(mockUrlConnection, atLeastOnce()).getURL();
+        var ex = assertThrows(AcmeException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
+            }
+        });
+
+        assertThat(ex).isInstanceOf(AcmeUserActionRequiredException.class);
+        assertThat(((AcmeUserActionRequiredException) ex).getType())
+                .isEqualTo(URI.create("urn:ietf:params:acme:error:userActionRequired"));
+        assertThat(ex.getMessage()).isEqualTo("Accept the TOS");
+        assertThat(((AcmeUserActionRequiredException) ex).getTermsOfServiceUri().orElseThrow())
+                .isEqualTo(URI.create("https://example.com/tos.pdf"));
     }
 
     /**
      * Test if an {@link AcmeRateLimitedException} is thrown on an acme problem.
      */
     @Test
-    public void testAcceptThrowsRateLimitedException() throws Exception {
-        String jsonData = "{\"type\":\"urn:ietf:params:acme:error:rateLimited\",\"detail\":\"Too many invocations\"}";
+    public void testAcceptThrowsRateLimitedException() {
+        var problem = new JSONBuilder();
+        problem.put("type", "urn:ietf:params:acme:error:rateLimited");
+        problem.put("detail", "Too many invocations");
 
-        Map<String, List<String>> linkHeader = new HashMap<>();
-        linkHeader.put("Link", singletonList("<https://example.com/rates.pdf>; rel=\"help\""));
+        var retryAfter = Instant.now().plusSeconds(30L).truncatedTo(SECONDS);
 
-        Instant retryAfter = Instant.now().plusSeconds(30L).truncatedTo(ChronoUnit.MILLIS);
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_FORBIDDEN)
+                .withHeader("Content-Type", "application/problem+json")
+                .withHeader("Link", "<https://example.com/rates.pdf>; rel=\"help\"")
+                .withHeader("Retry-After", DATE_FORMATTER.format(retryAfter))
+                .withBody(problem.toString())
+        ));
 
-        when(mockUrlConnection.getHeaderField("Content-Type")).thenReturn("application/problem+json");
-        when(mockUrlConnection.getContentLength()).thenReturn(jsonData.length());
-        when(mockUrlConnection.getHeaderField("Retry-After")).thenReturn(retryAfter.toString());
-        when(mockUrlConnection.getHeaderFieldDate("Retry-After", 0L)).thenReturn(retryAfter.toEpochMilli());
-        when(mockUrlConnection.getHeaderFields()).thenReturn(linkHeader);
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_FORBIDDEN);
-        when(mockUrlConnection.getOutputStream()).thenReturn(new ByteArrayOutputStream());
-        when(mockUrlConnection.getErrorStream()).thenReturn(new ByteArrayInputStream(jsonData.getBytes(UTF_8)));
-        when(mockUrlConnection.getURL()).thenReturn(url("https://example.com/acme/1"));
-
-        session.setNonce(TestUtils.DUMMY_NONCE);
-
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
-            fail("Expected to fail");
-        } catch (AcmeRateLimitedException ex) {
-            assertThat(ex.getType(), is(URI.create("urn:ietf:params:acme:error:rateLimited")));
-            assertThat(ex.getMessage(), is("Too many invocations"));
-            assertThat(ex.getRetryAfter(), is(retryAfter));
-            assertThat(ex.getDocuments(), is(notNullValue()));
-            assertThat(ex.getDocuments().size(), is(1));
-            assertThat(ex.getDocuments().iterator().next(), is(url("https://example.com/rates.pdf")));
-        } catch (AcmeException ex) {
-            fail("Expected an AcmeRateLimitedException");
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Content-Type");
-        verify(mockUrlConnection, atLeastOnce()).getHeaderField("Retry-After");
-        verify(mockUrlConnection).getHeaderFieldDate("Retry-After", 0L);
-        verify(mockUrlConnection, atLeastOnce()).getHeaderFields();
-        verify(mockUrlConnection, atLeastOnce()).getResponseCode();
-        verify(mockUrlConnection).getContentLength();
-        verify(mockUrlConnection).getErrorStream();
-        verify(mockUrlConnection, atLeastOnce()).getURL();
+        var ex = assertThrows(AcmeRateLimitedException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
+            }
+        });
+
+        assertThat(ex.getType()).isEqualTo(URI.create("urn:ietf:params:acme:error:rateLimited"));
+        assertThat(ex.getMessage()).isEqualTo("Too many invocations");
+        assertThat(ex.getRetryAfter().orElseThrow()).isEqualTo(retryAfter);
+        assertThat(ex.getDocuments()).isNotNull();
+        assertThat(ex.getDocuments()).hasSize(1);
+        assertThat(ex.getDocuments().iterator().next()).isEqualTo(url("https://example.com/rates.pdf"));
     }
 
     /**
      * Test if an {@link AcmeServerException} is thrown on another problem.
      */
     @Test
-    public void testAcceptThrowsOtherException() throws IOException {
-        when(mockUrlConnection.getHeaderField("Content-Type"))
-                .thenReturn("application/problem+json");
-        when(mockUrlConnection.getResponseCode())
-                .thenReturn(HttpURLConnection.HTTP_INTERNAL_ERROR);
-        when(mockUrlConnection.getURL())
-                .thenReturn(url("https://example.com/acme/1"));
-        when(mockUrlConnection.getOutputStream())
-                .thenReturn(new ByteArrayOutputStream());
+    public void testAcceptThrowsOtherException() {
+        var problem = new JSONBuilder();
+        problem.put("type", "urn:zombie:error:apocalypse");
+        problem.put("detail", "Zombie apocalypse in progress");
 
-        session.setNonce(TestUtils.DUMMY_NONCE);
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_INTERNAL_ERROR)
+                .withHeader("Content-Type", "application/problem+json")
+                .withBody(problem.toString())
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public JSON readJsonResponse() {
-                JSONBuilder result = new JSONBuilder();
-                result.put("type", "urn:zombie:error:apocalypse");
-                result.put("detail", "Zombie apocalypse in progress");
-                return result.toJSON();
-            }
-        }) {
-            conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
-            fail("Expected to fail");
-        } catch (AcmeServerException ex) {
-            assertThat(ex.getType(), is(URI.create("urn:zombie:error:apocalypse")));
-            assertThat(ex.getMessage(), is("Zombie apocalypse in progress"));
-        } catch (AcmeException ex) {
-            fail("Expected an AcmeServerException");
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection).getHeaderField("Content-Type");
-        verify(mockUrlConnection, atLeastOnce()).getResponseCode();
-        verify(mockUrlConnection).getURL();
+        var ex = assertThrows(AcmeServerException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
+            }
+        });
+
+        assertThat(ex.getType()).isEqualTo(URI.create("urn:zombie:error:apocalypse"));
+        assertThat(ex.getMessage()).isEqualTo("Zombie apocalypse in progress");
     }
 
     /**
      * Test if an {@link AcmeException} is thrown if there is no error type.
      */
     @Test
-    public void testAcceptThrowsNoTypeException() throws IOException {
-        when(mockUrlConnection.getHeaderField("Content-Type"))
-                .thenReturn("application/problem+json");
-        when(mockUrlConnection.getResponseCode())
-                .thenReturn(HttpURLConnection.HTTP_INTERNAL_ERROR);
-        when(mockUrlConnection.getURL())
-                .thenReturn(url("https://example.com/acme/1"));
-        when(mockUrlConnection.getOutputStream())
-                .thenReturn(new ByteArrayOutputStream());
+    public void testAcceptThrowsNoTypeException() {
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_INTERNAL_ERROR)
+                .withHeader("Content-Type", "application/problem+json")
+                .withBody("{}")
+        ));
 
-        session.setNonce(TestUtils.DUMMY_NONCE);
-
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public JSON readJsonResponse() {
-                return JSON.empty();
-            }
-        }) {
-            conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
-            fail("Expected to fail");
-        } catch (AcmeProtocolException ex) {
-            assertThat(ex.getMessage(), not(emptyOrNullString()));
-        } catch (AcmeException ex) {
-            fail("Did not expect an AcmeException");
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection).getHeaderField("Content-Type");
-        verify(mockUrlConnection, atLeastOnce()).getResponseCode();
-        verify(mockUrlConnection).getURL();
+        var ex = assertThrows(AcmeProtocolException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
+            }
+        });
+        assertThat(ex.getMessage()).isNotEmpty();
     }
 
     /**
      * Test if an {@link AcmeException} is thrown if there is a generic error.
      */
     @Test
-    public void testAcceptThrowsServerException() throws IOException {
-        when(mockUrlConnection.getHeaderField("Content-Type"))
-                .thenReturn("text/html");
-        when(mockUrlConnection.getResponseCode())
-                .thenReturn(HttpURLConnection.HTTP_INTERNAL_ERROR);
-        when(mockUrlConnection.getResponseMessage())
-                .thenReturn("Infernal Server Error");
-        when(mockUrlConnection.getOutputStream())
-                .thenReturn(new ByteArrayOutputStream());
+    public void testAcceptThrowsServerException() {
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_INTERNAL_ERROR)
+                .withStatusMessage("Infernal Server Error")
+                .withHeader("Content-Type", "text/html")
+                .withBody("<html><head><title>Infernal Server Error</title></head></html>")
+        ));
 
-        session.setNonce(TestUtils.DUMMY_NONCE);
-
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
-            fail("Expected to fail");
-        } catch (AcmeException ex) {
-            assertThat(ex.getMessage(), is("HTTP 500: Infernal Server Error"));
+        try (var nonceHolder = session.lockNonce()) {
+            nonceHolder.setNonce(TestUtils.DUMMY_NONCE);
         }
 
-        verify(mockUrlConnection).getHeaderField("Content-Type");
-        verify(mockUrlConnection, atLeastOnce()).getResponseCode();
-        verify(mockUrlConnection, atLeastOnce()).getResponseMessage();
+        var ex = assertThrows(AcmeException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendSignedRequest(requestUrl, new JSONBuilder(), login);
+            }
+        });
+        assertThat(ex.getMessage()).isEqualTo("HTTP 500");
     }
 
     /**
      * Test GET requests.
      */
     @Test
-    public void testSendRequest() throws Exception {
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
+    public void testSendRequest() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public String getNonce() {
-                return null;
-            }
-        }) {
+        try (var conn = session.connect()) {
             conn.sendRequest(requestUrl, session, null);
         }
 
-        verify(mockUrlConnection).setRequestMethod("GET");
-        verify(mockUrlConnection).setRequestProperty("Accept", "application/json");
-        verify(mockUrlConnection).setRequestProperty("Accept-Charset", "utf-8");
-        verify(mockUrlConnection).setRequestProperty("Accept-Language", "ja-JP");
-        verify(mockUrlConnection).setDoOutput(false);
-        verify(mockUrlConnection).connect();
-        verify(mockUrlConnection).getResponseCode();
-        verify(mockUrlConnection, atLeast(0)).getHeaderFields();
-        verifyNoMoreInteractions(mockUrlConnection);
+        verify(getRequestedFor(urlEqualTo(REQUEST_PATH))
+                .withHeader("Accept", equalTo("application/json"))
+                .withHeader("Accept-Charset", equalTo(TEST_ACCEPT_CHARSET))
+                .withHeader("Accept-Language", equalTo(TEST_ACCEPT_LANGUAGE))
+                .withHeader("User-Agent", matching(TEST_USER_AGENT_PATTERN))
+        );
     }
 
     /**
      * Test GET requests with If-Modified-Since.
      */
     @Test
-    public void testSendRequestIfModifiedSince() throws Exception {
-        ZonedDateTime ifModifiedSince = ZonedDateTime.now(ZoneId.of("UTC"));
+    public void testSendRequestIfModifiedSince() throws AcmeException {
+        var ifModifiedSince = ZonedDateTime.now(ZoneId.of("UTC")).truncatedTo(SECONDS);
 
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_NOT_MODIFIED);
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(aResponse()
+                .withStatus(HttpURLConnection.HTTP_NOT_MODIFIED))
+        );
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public String getNonce() {
-                return null;
-            }
-        }) {
-            int rc = conn.sendRequest(requestUrl, session, ifModifiedSince);
-            assertThat(rc, is(HttpURLConnection.HTTP_NOT_MODIFIED));
+        try (var conn = session.connect()) {
+            var rc = conn.sendRequest(requestUrl, session, ifModifiedSince);
+            assertThat(rc).isEqualTo(HttpURLConnection.HTTP_NOT_MODIFIED);
         }
 
-        verify(mockUrlConnection).setRequestMethod("GET");
-        verify(mockUrlConnection).setRequestProperty("Accept", "application/json");
-        verify(mockUrlConnection).setRequestProperty("Accept-Charset", "utf-8");
-        verify(mockUrlConnection).setRequestProperty("Accept-Language", "ja-JP");
-        verify(mockUrlConnection).setRequestProperty("If-Modified-Since", ifModifiedSince.format(RFC_1123_DATE_TIME));
-        verify(mockUrlConnection).setDoOutput(false);
-        verify(mockUrlConnection).connect();
-        verify(mockUrlConnection).getResponseCode();
-        verify(mockUrlConnection, atLeast(0)).getHeaderFields();
-        verifyNoMoreInteractions(mockUrlConnection);
+        verify(getRequestedFor(urlEqualTo(REQUEST_PATH))
+                .withHeader("If-Modified-Since", equalToDateTime(ifModifiedSince))
+                .withHeader("Accept", equalTo("application/json"))
+                .withHeader("Accept-Charset", equalTo(TEST_ACCEPT_CHARSET))
+                .withHeader("Accept-Language", equalTo(TEST_ACCEPT_LANGUAGE))
+                .withHeader("User-Agent", matching(TEST_USER_AGENT_PATTERN))
+        );
     }
 
     /**
@@ -715,59 +680,42 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testSendSignedRequest() throws Exception {
-        final String nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
-        final String nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
-        final ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+        var nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
+        var nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
 
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getOutputStream()).thenReturn(outputStream);
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce1)));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public void resetNonce(Session session) {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == null) {
-                    session.setNonce(nonce1);
-                } else {
-                    fail("unknown nonce");
-                }
-            }
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce2)
+        ));
 
-            @Override
-            public String getNonce() {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == nonce1) {
-                    return nonce2;
-                } else {
-                    fail("unknown nonce");
-                    return null;
-                }
-            }
-        }) {
-            JSONBuilder cb = new JSONBuilder();
+        try (var conn = session.connect()) {
+            var cb = new JSONBuilder();
             cb.put("foo", 123).put("bar", "a-string");
             conn.sendSignedRequest(requestUrl, cb, login);
         }
 
-        verify(mockUrlConnection).setRequestMethod("POST");
-        verify(mockUrlConnection).setRequestProperty("Accept", "application/json");
-        verify(mockUrlConnection).setRequestProperty("Accept-Charset", "utf-8");
-        verify(mockUrlConnection).setRequestProperty("Accept-Language", "ja-JP");
-        verify(mockUrlConnection).setRequestProperty("Content-Type", "application/jose+json");
-        verify(mockUrlConnection).connect();
-        verify(mockUrlConnection).setDoOutput(true);
-        verify(mockUrlConnection).setFixedLengthStreamingMode(outputStream.toByteArray().length);
-        verify(mockUrlConnection).getResponseCode();
-        verify(mockUrlConnection).getOutputStream();
-        verify(mockUrlConnection, atLeast(0)).getHeaderFields();
-        verifyNoMoreInteractions(mockUrlConnection);
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isEqualTo(nonce2);
+        }
 
-        JSON data = JSON.parse(new String(outputStream.toByteArray(), UTF_8));
-        String encodedHeader = data.get("protected").asString();
-        String encodedSignature = data.get("signature").asString();
-        String encodedPayload = data.get("payload").asString();
+        verify(postRequestedFor(urlEqualTo(REQUEST_PATH))
+                .withHeader("Accept", equalTo("application/json"))
+                .withHeader("Accept-Charset", equalTo(TEST_ACCEPT_CHARSET))
+                .withHeader("Accept-Language", equalTo(TEST_ACCEPT_LANGUAGE))
+                .withHeader("User-Agent", matching(TEST_USER_AGENT_PATTERN))
+        );
 
-        StringBuilder expectedHeader = new StringBuilder();
+        var requests = findAll(postRequestedFor(urlEqualTo(REQUEST_PATH)));
+        assertThat(requests).hasSize(1);
+
+        var data = JSON.parse(requests.get(0).getBodyAsString());
+        var encodedHeader = data.get("protected").asString();
+        var encodedSignature = data.get("signature").asString();
+        var encodedPayload = data.get("payload").asString();
+
+        var expectedHeader = new StringBuilder();
         expectedHeader.append('{');
         expectedHeader.append("\"nonce\":\"").append(nonce1).append("\",");
         expectedHeader.append("\"url\":\"").append(requestUrl).append("\",");
@@ -775,14 +723,14 @@ public class DefaultConnectionTest {
         expectedHeader.append("\"kid\":\"").append(accountUrl).append('"');
         expectedHeader.append('}');
 
-        assertThat(new String(URL_DECODER.decode(encodedHeader), UTF_8), sameJSONAs(expectedHeader.toString()));
-        assertThat(new String(URL_DECODER.decode(encodedPayload), UTF_8), sameJSONAs("{\"foo\":123,\"bar\":\"a-string\"}"));
-        assertThat(encodedSignature, not(emptyOrNullString()));
+        assertThatJson(new String(URL_DECODER.decode(encodedHeader), UTF_8)).isEqualTo(expectedHeader.toString());
+        assertThatJson(new String(URL_DECODER.decode(encodedPayload), UTF_8)).isEqualTo("{\"foo\":123,\"bar\":\"a-string\"}");
+        assertThat(encodedSignature).isNotEmpty();
 
-        JsonWebSignature jws = new JsonWebSignature();
+        var jws = new JsonWebSignature();
         jws.setCompactSerialization(CompactSerializer.serialize(encodedHeader, encodedPayload, encodedSignature));
-        jws.setKey(login.getKeyPair().getPublic());
-        assertThat(jws.verifySignature(), is(true));
+        jws.setKey(login.getPublicKey());
+        assertThat(jws.verifySignature()).isTrue();
     }
 
     /**
@@ -790,57 +738,40 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testSendSignedPostAsGetRequest() throws Exception {
-        final String nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
-        final String nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
-        final ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+        var nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
+        var nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
 
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getOutputStream()).thenReturn(outputStream);
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce1)));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public void resetNonce(Session session) {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == null) {
-                    session.setNonce(nonce1);
-                } else {
-                    fail("unknown nonce");
-                }
-            }
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce2)));
 
-            @Override
-            public String getNonce() {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == nonce1) {
-                    return nonce2;
-                } else {
-                    fail("unknown nonce");
-                    return null;
-                }
-            }
-        }) {
+        try (var conn = session.connect()) {
             conn.sendSignedPostAsGetRequest(requestUrl, login);
         }
 
-        verify(mockUrlConnection).setRequestMethod("POST");
-        verify(mockUrlConnection).setRequestProperty("Accept", "application/json");
-        verify(mockUrlConnection).setRequestProperty("Accept-Charset", "utf-8");
-        verify(mockUrlConnection).setRequestProperty("Accept-Language", "ja-JP");
-        verify(mockUrlConnection).setRequestProperty("Content-Type", "application/jose+json");
-        verify(mockUrlConnection).connect();
-        verify(mockUrlConnection).setDoOutput(true);
-        verify(mockUrlConnection).setFixedLengthStreamingMode(outputStream.toByteArray().length);
-        verify(mockUrlConnection).getResponseCode();
-        verify(mockUrlConnection).getOutputStream();
-        verify(mockUrlConnection, atLeast(0)).getHeaderFields();
-        verifyNoMoreInteractions(mockUrlConnection);
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isEqualTo(nonce2);
+        }
 
-        JSON data = JSON.parse(new String(outputStream.toByteArray(), UTF_8));
-        String encodedHeader = data.get("protected").asString();
-        String encodedSignature = data.get("signature").asString();
-        String encodedPayload = data.get("payload").asString();
+        verify(postRequestedFor(urlEqualTo(REQUEST_PATH))
+                .withHeader("Accept", equalTo("application/json"))
+                .withHeader("Accept-Charset", equalTo(TEST_ACCEPT_CHARSET))
+                .withHeader("Accept-Language", equalTo(TEST_ACCEPT_LANGUAGE))
+                .withHeader("Content-Type", equalTo("application/jose+json"))
+                .withHeader("User-Agent", matching(TEST_USER_AGENT_PATTERN))
+        );
 
-        StringBuilder expectedHeader = new StringBuilder();
+        var requests = findAll(postRequestedFor(urlEqualTo(REQUEST_PATH)));
+        assertThat(requests).hasSize(1);
+
+        var data = JSON.parse(requests.get(0).getBodyAsString());
+        var encodedHeader = data.get("protected").asString();
+        var encodedSignature = data.get("signature").asString();
+        var encodedPayload = data.get("payload").asString();
+
+        var expectedHeader = new StringBuilder();
         expectedHeader.append('{');
         expectedHeader.append("\"nonce\":\"").append(nonce1).append("\",");
         expectedHeader.append("\"url\":\"").append(requestUrl).append("\",");
@@ -848,65 +779,45 @@ public class DefaultConnectionTest {
         expectedHeader.append("\"kid\":\"").append(accountUrl).append('"');
         expectedHeader.append('}');
 
-        assertThat(new String(URL_DECODER.decode(encodedHeader), UTF_8), sameJSONAs(expectedHeader.toString()));
-        assertThat(new String(URL_DECODER.decode(encodedPayload), UTF_8), is(""));
-        assertThat(encodedSignature, not(emptyOrNullString()));
+        assertThatJson(new String(URL_DECODER.decode(encodedHeader), UTF_8)).isEqualTo(expectedHeader.toString());
+        assertThat(new String(URL_DECODER.decode(encodedPayload), UTF_8)).isEqualTo("");
+        assertThat(encodedSignature).isNotEmpty();
 
-        JsonWebSignature jws = new JsonWebSignature();
+        var jws = new JsonWebSignature();
         jws.setCompactSerialization(CompactSerializer.serialize(encodedHeader, encodedPayload, encodedSignature));
-        jws.setKey(login.getKeyPair().getPublic());
-        assertThat(jws.verifySignature(), is(true));
+        jws.setKey(login.getPublicKey());
+        assertThat(jws.verifySignature()).isTrue();
     }
 
     /**
      * Test certificate POST-as-GET requests.
      */
     @Test
-    public void testSendCertificateRequest() throws Exception {
-        final String nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
-        final String nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
-        final ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+    public void testSendCertificateRequest() throws AcmeException {
+        var nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
+        var nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
 
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getOutputStream()).thenReturn(outputStream);
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce1)));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public void resetNonce(Session session) {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == null) {
-                    session.setNonce(nonce1);
-                } else {
-                    fail("unknown nonce");
-                }
-            }
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce2)));
 
-            @Override
-            public String getNonce() {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == nonce1) {
-                    return nonce2;
-                } else {
-                    fail("unknown nonce");
-                    return null;
-                }
-            }
-        }) {
+        try (var conn = session.connect()) {
             conn.sendCertificateRequest(requestUrl, login);
         }
 
-        verify(mockUrlConnection).setRequestMethod("POST");
-        verify(mockUrlConnection).setRequestProperty("Accept", "application/pem-certificate-chain");
-        verify(mockUrlConnection).setRequestProperty("Accept-Charset", "utf-8");
-        verify(mockUrlConnection).setRequestProperty("Accept-Language", "ja-JP");
-        verify(mockUrlConnection).setRequestProperty("Content-Type", "application/jose+json");
-        verify(mockUrlConnection).setDoOutput(true);
-        verify(mockUrlConnection).connect();
-        verify(mockUrlConnection).setFixedLengthStreamingMode(outputStream.toByteArray().length);
-        verify(mockUrlConnection).getResponseCode();
-        verify(mockUrlConnection).getOutputStream();
-        verify(mockUrlConnection, atLeast(0)).getHeaderFields();
-        verifyNoMoreInteractions(mockUrlConnection);
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isEqualTo(nonce2);
+        }
+
+        verify(postRequestedFor(urlEqualTo(REQUEST_PATH))
+                .withHeader("Accept", equalTo("application/pem-certificate-chain"))
+                .withHeader("Accept-Charset", equalTo(TEST_ACCEPT_CHARSET))
+                .withHeader("Accept-Language", equalTo(TEST_ACCEPT_LANGUAGE))
+                .withHeader("Content-Type", equalTo("application/jose+json"))
+                .withHeader("User-Agent", matching(TEST_USER_AGENT_PATTERN))
+        );
     }
 
     /**
@@ -914,59 +825,43 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testSendSignedRequestNoKid() throws Exception {
-        final String nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
-        final String nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
-        final ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+        var nonce1 = URL_ENCODER.encodeToString("foo-nonce-1-foo".getBytes());
+        var nonce2 = URL_ENCODER.encodeToString("foo-nonce-2-foo".getBytes());
 
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getOutputStream()).thenReturn(outputStream);
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce1)));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection) {
-            @Override
-            public void resetNonce(Session session) {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == null) {
-                    session.setNonce(nonce1);
-                } else {
-                    fail("unknown nonce");
-                }
-            }
+        stubFor(post(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Replay-Nonce", nonce2)));
 
-            @Override
-            public String getNonce() {
-                assertThat(session, is(sameInstance(DefaultConnectionTest.this.session)));
-                if (session.getNonce() == nonce1) {
-                    return nonce2;
-                } else {
-                    fail("unknown nonce");
-                    return null;
-                }
-            }
-        }) {
-            JSONBuilder cb = new JSONBuilder();
+        try (var conn = session.connect()) {
+            var cb = new JSONBuilder();
             cb.put("foo", 123).put("bar", "a-string");
-            conn.sendSignedRequest(requestUrl, cb, session, keyPair);
+            conn.sendSignedRequest(requestUrl, cb, session,
+                    (url, payload, nonce) -> JoseUtils.createJoseRequest(url, keyPair, payload, nonce, null));
         }
 
-        verify(mockUrlConnection).setRequestMethod("POST");
-        verify(mockUrlConnection).setRequestProperty("Accept", "application/json");
-        verify(mockUrlConnection).setRequestProperty("Accept-Charset", "utf-8");
-        verify(mockUrlConnection).setRequestProperty("Accept-Language", "ja-JP");
-        verify(mockUrlConnection).setRequestProperty("Content-Type", "application/jose+json");
-        verify(mockUrlConnection).connect();
-        verify(mockUrlConnection).setDoOutput(true);
-        verify(mockUrlConnection).setFixedLengthStreamingMode(outputStream.toByteArray().length);
-        verify(mockUrlConnection).getResponseCode();
-        verify(mockUrlConnection).getOutputStream();
-        verify(mockUrlConnection, atLeast(0)).getHeaderFields();
-        verifyNoMoreInteractions(mockUrlConnection);
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isEqualTo(nonce2);
+        }
 
-        JSON data = JSON.parse(new String(outputStream.toByteArray(), UTF_8));
+        verify(postRequestedFor(urlEqualTo(REQUEST_PATH))
+                .withHeader("Accept", equalTo("application/json"))
+                .withHeader("Accept-Charset", equalTo(TEST_ACCEPT_CHARSET))
+                .withHeader("Accept-Language", equalTo(TEST_ACCEPT_LANGUAGE))
+                .withHeader("Content-Type", equalTo("application/jose+json"))
+                .withHeader("User-Agent", matching(TEST_USER_AGENT_PATTERN))
+        );
+
+        var requests = findAll(postRequestedFor(urlEqualTo(REQUEST_PATH)));
+        assertThat(requests).hasSize(1);
+
+        var data = JSON.parse(requests.get(0).getBodyAsString());
         String encodedHeader = data.get("protected").asString();
         String encodedSignature = data.get("signature").asString();
         String encodedPayload = data.get("payload").asString();
 
-        StringBuilder expectedHeader = new StringBuilder();
+        var expectedHeader = new StringBuilder();
         expectedHeader.append('{');
         expectedHeader.append("\"nonce\":\"").append(nonce1).append("\",");
         expectedHeader.append("\"url\":\"").append(requestUrl).append("\",");
@@ -977,58 +872,56 @@ public class DefaultConnectionTest {
         expectedHeader.append("\"n\":\"").append(TestUtils.N).append("\"");
         expectedHeader.append("}}");
 
-        assertThat(new String(URL_DECODER.decode(encodedHeader), UTF_8), sameJSONAs(expectedHeader.toString()));
-        assertThat(new String(URL_DECODER.decode(encodedPayload), UTF_8), sameJSONAs("{\"foo\":123,\"bar\":\"a-string\"}"));
-        assertThat(encodedSignature, not(emptyOrNullString()));
+        assertThatJson(new String(URL_DECODER.decode(encodedHeader), UTF_8))
+                .isEqualTo(expectedHeader.toString());
+        assertThatJson(new String(URL_DECODER.decode(encodedPayload), UTF_8))
+                .isEqualTo("{\"foo\":123,\"bar\":\"a-string\"}");
+        assertThat(encodedSignature).isNotEmpty();
 
-        JsonWebSignature jws = new JsonWebSignature();
+        var jws = new JsonWebSignature();
         jws.setCompactSerialization(CompactSerializer.serialize(encodedHeader, encodedPayload, encodedSignature));
-        jws.setKey(login.getKeyPair().getPublic());
-        assertThat(jws.verifySignature(), is(true));
+        jws.setKey(login.getPublicKey());
+        assertThat(jws.verifySignature()).isTrue();
     }
 
     /**
      * Test signed POST requests if there is no nonce.
      */
-    @Test(expected = AcmeException.class)
-    public void testSendSignedRequestNoNonce() throws Exception {
-        when(mockHttpConnection.openConnection(eq(new URL("https://example.com/acme/new-nonce")), any()))
-                .thenReturn(mockUrlConnection);
-        when(mockUrlConnection.getResponseCode())
-                .thenReturn(HttpURLConnection.HTTP_NOT_FOUND);
+    @Test
+    public void testSendSignedRequestNoNonce() {
+        stubFor(head(urlEqualTo(NEW_NONCE_PATH)).willReturn(notFound()));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            JSONBuilder cb = new JSONBuilder();
-            conn.sendSignedRequest(requestUrl, cb, DefaultConnectionTest.this.session, DefaultConnectionTest.this.keyPair);
-        }
+        assertThrows(AcmeException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendSignedRequest(requestUrl, new JSONBuilder(), session,
+                        (url, payload, nonce) -> JoseUtils.createJoseRequest(url, keyPair, payload, nonce, null));
+            }
+        });
     }
 
     /**
      * Test getting a JSON response.
      */
     @Test
-    public void testReadJsonResponse() throws Exception {
-        String jsonData = "{\n\"foo\":123,\n\"bar\":\"a-string\"\n}\n";
+    public void testReadJsonResponse() throws AcmeException {
+        var response = new JSONBuilder();
+        response.put("foo", 123);
+        response.put("bar", "a-string");
 
-        when(mockUrlConnection.getHeaderField("Content-Type")).thenReturn("application/json");
-        when(mockUrlConnection.getContentLength()).thenReturn(jsonData.length());
-        when(mockUrlConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
-        when(mockUrlConnection.getInputStream()).thenReturn(new ByteArrayInputStream(jsonData.getBytes(UTF_8)));
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Content-Type", "application/json")
+                .withBody(response.toString())
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            JSON result = conn.readJsonResponse();
-            assertThat(result, is(notNullValue()));
-            assertThat(result.keySet(), hasSize(2));
-            assertThat(result.get("foo").asInt(), is(123));
-            assertThat(result.get("bar").asString(), is("a-string"));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+
+            var result = conn.readJsonResponse();
+            assertThat(result).isNotNull();
+            assertThat(result.keySet()).hasSize(2);
+            assertThat(result.get("foo").asInt()).isEqualTo(123);
+            assertThat(result.get("bar").asString()).isEqualTo("a-string");
         }
-
-        verify(mockUrlConnection).getHeaderField("Content-Type");
-        verify(mockUrlConnection).getContentLength();
-        verify(mockUrlConnection).getResponseCode();
-        verify(mockUrlConnection).getInputStream();
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     /**
@@ -1036,40 +929,37 @@ public class DefaultConnectionTest {
      */
     @Test
     public void testReadCertificate() throws Exception {
-        when(mockUrlConnection.getHeaderField("Content-Type")).thenReturn("application/pem-certificate-chain");
-        when(mockUrlConnection.getInputStream()).thenReturn(getClass().getResourceAsStream("/cert.pem"));
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Content-Type", "application/pem-certificate-chain")
+                .withBody(getResourceAsByteArray("/cert.pem"))
+        ));
 
         List<X509Certificate> downloaded;
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
             downloaded = conn.readCertificates();
         }
 
-        List<X509Certificate> original = TestUtils.createCertificate();
-        assertThat(original.size(), is(2));
+        var original = TestUtils.createCertificate("/cert.pem");
+        assertThat(original).hasSize(2);
 
-        assertThat(downloaded, not(nullValue()));
-        assertThat(downloaded.size(), is(original.size()));
-        for (int ix = 0; ix < downloaded.size(); ix++) {
-            assertThat(downloaded.get(ix).getEncoded(), is(original.get(ix).getEncoded()));
+        assertThat(downloaded).isNotNull();
+        assertThat(downloaded).hasSize(original.size());
+        for (var ix = 0; ix < downloaded.size(); ix++) {
+            assertThat(downloaded.get(ix).getEncoded()).isEqualTo(original.get(ix).getEncoded());
         }
-
-        verify(mockUrlConnection).getHeaderField("Content-Type");
-        verify(mockUrlConnection).getInputStream();
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     /**
      * Test that a bad certificate throws an exception.
      */
-    @Test(expected = AcmeProtocolException.class)
+    @Test
     public void testReadBadCertificate() throws Exception {
         // Build a broken certificate chain PEM file
         byte[] brokenPem;
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        OutputStreamWriter w = new OutputStreamWriter(baos)) {
-            for (X509Certificate cert : TestUtils.createCertificate()) {
-                byte[] badCert = cert.getEncoded();
+        try (var baos = new ByteArrayOutputStream(); var w = new OutputStreamWriter(baos)) {
+            for (var cert : TestUtils.createCertificate("/cert.pem")) {
+                var badCert = cert.getEncoded();
                 Arrays.sort(badCert); // break it
                 AcmeUtils.writeToPem(badCert, AcmeUtils.PemLabel.CERTIFICATE, w);
             }
@@ -1077,168 +967,151 @@ public class DefaultConnectionTest {
             brokenPem = baos.toByteArray();
         }
 
-        when(mockUrlConnection.getHeaderField("Content-Type")).thenReturn("application/pem-certificate-chain");
-        when(mockUrlConnection.getInputStream()).thenReturn(new ByteArrayInputStream(brokenPem));
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Content-Type", "application/pem-certificate-chain")
+                .withBody(brokenPem)
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            conn.readCertificates();
-        }
+        assertThrows(AcmeProtocolException.class, () -> {
+            try (var conn = session.connect()) {
+                conn.sendRequest(requestUrl, session, null);
+                conn.readCertificates();
+            }
+        });
     }
 
     /**
      * Test that {@link DefaultConnection#getLastModified()} returns valid dates.
      */
     @Test
-    public void testLastModifiedUnset() {
-        when(mockUrlConnection.getHeaderField("Last-Modified")).thenReturn(null);
+    public void testLastModifiedUnset() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getLastModified().isPresent(), is(false));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getLastModified().isPresent()).isFalse();
         }
-
-        verify(mockUrlConnection).getHeaderField("Last-Modified");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testLastModifiedSet() {
-        when(mockUrlConnection.getHeaderField("Last-Modified")).thenReturn("Thu, 07 May 2020 19:42:46 GMT");
+    public void testLastModifiedSet() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Last-Modified", "Thu, 07 May 2020 19:42:46 GMT")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            Optional<ZonedDateTime> lm = conn.getLastModified();
-            assertThat(lm.isPresent(), is(true));
-            assertThat(lm.get().format(DateTimeFormatter.ISO_DATE_TIME),
-                    is("2020-05-07T19:42:46Z"));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+
+            var lm = conn.getLastModified();
+            assertThat(lm.isPresent()).isTrue();
+            assertThat(lm.get().format(DateTimeFormatter.ISO_DATE_TIME))
+                    .isEqualTo("2020-05-07T19:42:46Z");
         }
-
-        verify(mockUrlConnection).getHeaderField("Last-Modified");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testLastModifiedInvalid() {
-        when(mockUrlConnection.getHeaderField("Last-Modified")).thenReturn("iNvAlId");
+    public void testLastModifiedInvalid() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Last-Modified", "iNvAlId")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getLastModified().isPresent(), is(false));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getLastModified().isPresent()).isFalse();
         }
-
-        verify(mockUrlConnection).getHeaderField("Last-Modified");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     /**
      * Test that {@link DefaultConnection#getExpiration()} returns valid dates.
      */
     @Test
-    public void testExpirationUnset() {
-        when(mockUrlConnection.getHeaderField("Cache-Control")).thenReturn(null);
-        when(mockUrlConnection.getHeaderField("Expires")).thenReturn(null);
+    public void testExpirationUnset() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getExpiration().isPresent(), is(false));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getExpiration().isPresent()).isFalse();
         }
-
-        verify(mockUrlConnection).getHeaderField("Cache-Control");
-        verify(mockUrlConnection).getHeaderField("Expires");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testExpirationNoCache() {
-        when(mockUrlConnection.getHeaderField("Cache-Control")).thenReturn("public, no-cache");
-        when(mockUrlConnection.getHeaderField("Expires")).thenReturn(null);
+    public void testExpirationNoCache() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Cache-Control", "public, no-cache")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getExpiration().isPresent(), is(false));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getExpiration().isPresent()).isFalse();
         }
-
-        verify(mockUrlConnection).getHeaderField("Cache-Control");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testExpirationMaxAgeZero() {
-        when(mockUrlConnection.getHeaderField("Cache-Control")).thenReturn("public, max-age=0, no-cache");
-        when(mockUrlConnection.getHeaderField("Expires")).thenReturn(null);
+    public void testExpirationMaxAgeZero() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Cache-Control", "public, max-age=0, no-cache")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getExpiration().isPresent(), is(false));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getExpiration().isPresent()).isFalse();
         }
-
-        verify(mockUrlConnection).getHeaderField("Cache-Control");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testExpirationMaxAgeButNoCache() {
-        when(mockUrlConnection.getHeaderField("Cache-Control")).thenReturn("public, max-age=3600, no-cache");
-        when(mockUrlConnection.getHeaderField("Expires")).thenReturn(null);
+    public void testExpirationMaxAgeButNoCache() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Cache-Control", "public, max-age=3600, no-cache")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getExpiration().isPresent(), is(false));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getExpiration().isPresent()).isFalse();
         }
-
-        verify(mockUrlConnection).getHeaderField("Cache-Control");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testExpirationMaxAge() {
-        when(mockUrlConnection.getHeaderField("Cache-Control")).thenReturn("max-age=3600");
-        when(mockUrlConnection.getHeaderField("Expires")).thenReturn(null);
+    public void testExpirationMaxAge() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Cache-Control", "max-age=3600")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            Optional<ZonedDateTime> exp = conn.getExpiration();
-            assertThat(exp.isPresent(), is(true));
-            assertThat(exp.get().isAfter(ZonedDateTime.now().plusHours(1).minusMinutes(1)), is(true));
-            assertThat(exp.get().isBefore(ZonedDateTime.now().plusHours(1).plusMinutes(1)), is(true));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+
+            var exp = conn.getExpiration();
+            assertThat(exp.isPresent()).isTrue();
+            assertThat(exp.get().isAfter(ZonedDateTime.now().plusHours(1).minusMinutes(1))).isTrue();
+            assertThat(exp.get().isBefore(ZonedDateTime.now().plusHours(1).plusMinutes(1))).isTrue();
         }
-
-        verify(mockUrlConnection).getHeaderField("Cache-Control");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testExpirationExpires() {
-        when(mockUrlConnection.getHeaderField("Cache-Control")).thenReturn(null);
-        when(mockUrlConnection.getHeaderField("Expires")).thenReturn("Thu, 18 Jun 2020 08:43:04 GMT");
+    public void testExpirationExpires() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Expires", "Thu, 18 Jun 2020 08:43:04 GMT")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            Optional<ZonedDateTime> exp = conn.getExpiration();
-            assertThat(exp.isPresent(), is(true));
-            assertThat(exp.get().format(DateTimeFormatter.ISO_DATE_TIME),
-                    is("2020-06-18T08:43:04Z"));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+
+            var exp = conn.getExpiration();
+            assertThat(exp.isPresent()).isTrue();
+            assertThat(exp.get().format(DateTimeFormatter.ISO_DATE_TIME))
+                    .isEqualTo("2020-06-18T08:43:04Z");
         }
-
-        verify(mockUrlConnection).getHeaderField("Cache-Control");
-        verify(mockUrlConnection).getHeaderField("Expires");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
     @Test
-    public void testExpirationInvalidExpires() {
-        when(mockUrlConnection.getHeaderField("Cache-Control")).thenReturn(null);
-        when(mockUrlConnection.getHeaderField("Expires")).thenReturn("iNvAlId");
+    public void testExpirationInvalidExpires() throws AcmeException {
+        stubFor(get(urlEqualTo(REQUEST_PATH)).willReturn(ok()
+                .withHeader("Expires", "iNvAlId")
+        ));
 
-        try (DefaultConnection conn = new DefaultConnection(mockHttpConnection)) {
-            conn.conn = mockUrlConnection;
-            assertThat(conn.getExpiration().isPresent(), is(false));
+        try (var conn = session.connect()) {
+            conn.sendRequest(requestUrl, session, null);
+            assertThat(conn.getExpiration().isPresent()).isFalse();
         }
-
-        verify(mockUrlConnection).getHeaderField("Cache-Control");
-        verify(mockUrlConnection).getHeaderField("Expires");
-        verifyNoMoreInteractions(mockUrlConnection);
     }
 
 }

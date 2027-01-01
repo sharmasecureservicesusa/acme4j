@@ -13,28 +13,25 @@
  */
 package org.shredzone.acme4j;
 
-import static java.util.stream.Collectors.toList;
-
+import java.io.Serial;
 import java.net.URI;
 import java.net.URL;
 import java.security.KeyPair;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-import edu.umd.cs.findbugs.annotations.Nullable;
-import org.shredzone.acme4j.connector.Connection;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.shredzone.acme4j.connector.Resource;
 import org.shredzone.acme4j.connector.ResourceIterator;
 import org.shredzone.acme4j.exception.AcmeException;
+import org.shredzone.acme4j.exception.AcmeNotSupportedException;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 import org.shredzone.acme4j.exception.AcmeServerException;
 import org.shredzone.acme4j.toolbox.AcmeUtils;
-import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSON.Value;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
 import org.shredzone.acme4j.toolbox.JoseUtils;
@@ -42,9 +39,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Represents an account at the ACME server.
+ * A representation of an account at the ACME server.
  */
 public class Account extends AcmeJsonResource {
+    @Serial
     private static final long serialVersionUID = 7042863483428051319L;
     private static final Logger LOG = LoggerFactory.getLogger(Account.class);
 
@@ -54,30 +52,32 @@ public class Account extends AcmeJsonResource {
     private static final String KEY_STATUS = "status";
     private static final String KEY_EXTERNAL_ACCOUNT_BINDING = "externalAccountBinding";
 
-    protected Account(Login login) {
-        super(login, login.getAccountLocation());
+    protected Account(Login login, URL location) {
+        super(login, location);
     }
 
     /**
      * Returns if the user agreed to the terms of service.
      *
      * @return {@code true} if the user agreed to the terms of service. May be
-     *         {@code null} if the server did not provide such an information.
+     *         empty if the server did not provide such an information.
      */
-    @Nullable
-    public Boolean getTermsOfServiceAgreed() {
-        return getJSON().get(KEY_TOS_AGREED).map(Value::asBoolean).orElse(null);
+    public Optional<Boolean> getTermsOfServiceAgreed() {
+        return getJSON().get(KEY_TOS_AGREED).map(Value::asBoolean);
     }
 
     /**
-     * List of contact addresses (emails, phone numbers etc).
+     * List of registered contact addresses (emails, phone numbers etc).
+     * <p>
+     * This list is unmodifiable. Use {@link #modify()} to change the contacts. May be
+     * empty, but is never {@code null}.
      */
     public List<URI> getContacts() {
-        return Collections.unmodifiableList(getJSON().get(KEY_CONTACT)
-                    .asArray()
-                    .stream()
-                    .map(JSON.Value::asURI)
-                    .collect(toList()));
+        return getJSON().get(KEY_CONTACT)
+                .asArray()
+                .stream()
+                .map(Value::asURI)
+                .toList();
     }
 
     /**
@@ -101,36 +101,34 @@ public class Account extends AcmeJsonResource {
 
     /**
      * Returns the key identifier of the external non-ACME account. If this account is
-     * not bound to an external account, {@code null} is returned instead.
+     * not bound to an external account, the result is empty.
      *
      * @since 2.8
      */
-    @Nullable
-    public String getKeyIdentifier() {
+    public Optional<String> getKeyIdentifier() {
         return getJSON().get(KEY_EXTERNAL_ACCOUNT_BINDING)
                 .optional().map(Value::asObject)
                 .map(j -> j.get("protected")).map(Value::asEncodedObject)
-                .map(j -> j.get("kid")).map(Value::asString)
-                .orElse(null);
+                .map(j -> j.get("kid")).map(Value::asString);
     }
 
     /**
-     * Returns an {@link Iterator} of all {@link Order} belonging to this {@link Account}.
+     * Returns an {@link Iterator} of all {@link Order} belonging to this
+     * {@link Account}.
      * <p>
      * Using the iterator will initiate one or more requests to the ACME server.
      *
      * @return {@link Iterator} instance that returns {@link Order} objects in no specific
-     *         order. {@link Iterator#hasNext()} and {@link Iterator#next()} may throw
-     *         {@link AcmeProtocolException} if a batch of authorization URIs could not be
-     *         fetched from the server. Each {@link Iterator} instance may provide the
-     *         {@link Order} objects in a different order.
+     * sorting order. {@link Iterator#hasNext()} and {@link Iterator#next()} may throw
+     * {@link AcmeProtocolException} if a batch of authorization URIs could not be fetched
+     * from the server.
      */
     public Iterator<Order> getOrders() {
-        Optional<URL> ordersUrl = getJSON().get(KEY_ORDERS).optional().map(Value::asURL);
-        if (!ordersUrl.isPresent()) {
-            // Let's Encrypt does not provide this field at the moment although it's required.
+        var ordersUrl = getJSON().get(KEY_ORDERS).optional().map(Value::asURL);
+        if (ordersUrl.isEmpty()) {
+            // Let's Encrypt does not provide this field at the moment, although it's required.
             // See https://github.com/letsencrypt/boulder/issues/3335
-            throw new AcmeProtocolException("This ACME server does not support getOrders()");
+            throw new AcmeNotSupportedException("getOrders()");
         }
         return new ResourceIterator<>(getLogin(), KEY_ORDERS, ordersUrl.get(), Login::bindOrder);
     }
@@ -141,7 +139,7 @@ public class Account extends AcmeJsonResource {
      * @return {@link OrderBuilder} object
      */
     public OrderBuilder newOrder() {
-        return new OrderBuilder(getLogin());
+        return getLogin().newOrder();
     }
 
     /**
@@ -191,21 +189,21 @@ public class Account extends AcmeJsonResource {
     public Authorization preAuthorize(Identifier identifier) throws AcmeException {
         Objects.requireNonNull(identifier, "identifier");
 
-        URL newAuthzUrl = getSession().resourceUrl(Resource.NEW_AUTHZ);
+        var newAuthzUrl = getSession().resourceUrl(Resource.NEW_AUTHZ);
+
+        if (identifier.toMap().containsKey(Identifier.KEY_SUBDOMAIN_AUTH_ALLOWED)
+                && !getSession().getMetadata().isSubdomainAuthAllowed()) {
+            throw new AcmeNotSupportedException("subdomain-auth");
+        }
 
         LOG.debug("preAuthorize {}", identifier);
-        try (Connection conn = getSession().connect()) {
-            JSONBuilder claims = new JSONBuilder();
+        try (var conn = getSession().connect()) {
+            var claims = new JSONBuilder();
             claims.put("identifier", identifier.toMap());
 
             conn.sendSignedRequest(newAuthzUrl, claims, getLogin());
 
-            URL authLocation = conn.getLocation();
-            if (authLocation == null) {
-                throw new AcmeProtocolException("Server did not provide an authorization location");
-            }
-
-            Authorization auth = getLogin().bindAuthorization(authLocation);
+            var auth = getLogin().bindAuthorization(conn.getLocation());
             auth.setJSON(conn.readJsonResponse());
             return auth;
         }
@@ -214,29 +212,29 @@ public class Account extends AcmeJsonResource {
     /**
      * Changes the {@link KeyPair} associated with the account.
      * <p>
-     * After a successful call, the new key pair is used in the bound {@link Session},
-     * and the old key pair can be disposed of.
+     * After a successful call, the new key pair is already set in the associated
+     * {@link Login}. The old key pair can be discarded.
      *
      * @param newKeyPair
-     *            new {@link KeyPair} to be used for identifying this account
+     *         new {@link KeyPair} to be used for identifying this account
      */
     public void changeKey(KeyPair newKeyPair) throws AcmeException {
         Objects.requireNonNull(newKeyPair, "newKeyPair");
-        if (Arrays.equals(getLogin().getKeyPair().getPrivate().getEncoded(),
-                        newKeyPair.getPrivate().getEncoded())) {
+        if (Arrays.equals(getLogin().getPublicKey().getEncoded(),
+                        newKeyPair.getPublic().getEncoded())) {
             throw new IllegalArgumentException("newKeyPair must actually be a new key pair");
         }
 
         LOG.debug("key-change");
 
-        try (Connection conn = getSession().connect()) {
-            URL keyChangeUrl = getSession().resourceUrl(Resource.KEY_CHANGE);
+        try (var conn = getSession().connect()) {
+            var keyChangeUrl = getSession().resourceUrl(Resource.KEY_CHANGE);
 
-            JSONBuilder payloadClaim = new JSONBuilder();
+            var payloadClaim = new JSONBuilder();
             payloadClaim.put("account", getLocation());
-            payloadClaim.putKey("oldKey", getLogin().getKeyPair().getPublic());
+            payloadClaim.putKey("oldKey", getLogin().getPublicKey());
 
-            JSONBuilder jose = JoseUtils.createJoseRequest(keyChangeUrl, newKeyPair,
+            var jose = JoseUtils.createJoseRequest(keyChangeUrl, newKeyPair,
                     payloadClaim, null, null);
 
             conn.sendSignedRequest(keyChangeUrl, jose, getLogin());
@@ -253,8 +251,8 @@ public class Account extends AcmeJsonResource {
      */
     public void deactivate() throws AcmeException {
         LOG.debug("deactivate");
-        try (Connection conn = getSession().connect()) {
-            JSONBuilder claims = new JSONBuilder();
+        try (var conn = getSession().connect()) {
+            var claims = new JSONBuilder();
             claims.put(KEY_STATUS, "deactivated");
 
             conn.sendSignedRequest(getLocation(), claims, getLogin());
@@ -272,7 +270,7 @@ public class Account extends AcmeJsonResource {
     }
 
     /**
-     * Editable {@link Account}.
+     * Provides editable properties of an {@link Account}.
      */
     public class EditableAccount {
         private final List<URI> editContacts = new ArrayList<>();
@@ -284,7 +282,12 @@ public class Account extends AcmeJsonResource {
         /**
          * Returns the list of all contact URIs for modification. Use the {@link List}
          * methods to modify the contact list.
+         * <p>
+         * The modified list is not validated. If you change entries, you have to make
+         * sure that they are valid according to the RFC. It is recommended to use
+         * the {@code addContact()} methods below to add new contacts to the list.
          */
+        @SuppressFBWarnings("EI_EXPOSE_REP")   // behavior is intended
         public List<URI> getContacts() {
             return editContacts;
         }
@@ -319,8 +322,8 @@ public class Account extends AcmeJsonResource {
         /**
          * Adds a new Contact email to the account.
          * <p>
-         * This is a convenience call for {@link #addContact(String)} hat doesn't
-         * require from you attach "mailto" scheme before email address.
+         * This is a convenience call for {@link #addContact(String)} that doesn't
+         * require to prepend the email address with the "mailto" scheme.
          *
          * @param email
          *            Contact email without "mailto" scheme (e.g. test@gmail.com)
@@ -336,8 +339,8 @@ public class Account extends AcmeJsonResource {
          */
         public void commit() throws AcmeException {
             LOG.debug("modify/commit");
-            try (Connection conn = getSession().connect()) {
-                JSONBuilder claims = new JSONBuilder();
+            try (var conn = getSession().connect()) {
+                var claims = new JSONBuilder();
                 if (!editContacts.isEmpty()) {
                     claims.put(KEY_CONTACT, editContacts);
                 }

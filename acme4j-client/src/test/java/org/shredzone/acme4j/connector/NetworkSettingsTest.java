@@ -13,15 +13,16 @@
  */
 package org.shredzone.acme4j.connector;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
-import static org.junit.Assert.fail;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.net.Authenticator;
 import java.net.InetSocketAddress;
-import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.http.HttpClient;
 import java.time.Duration;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link NetworkSettings}.
@@ -33,51 +34,67 @@ public class NetworkSettingsTest {
      */
     @Test
     public void testGettersAndSetters() {
-        NetworkSettings settings = new NetworkSettings();
+        var settings = new NetworkSettings();
 
-        assertThat(settings.getProxy(), is(Proxy.NO_PROXY));
-        Proxy proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("10.0.0.1", 8080));
-        settings.setProxy(proxy);
-        assertThat(settings.getProxy(), is(proxy));
-        settings.setProxy(null);
-        assertThat(settings.getProxy(), is(Proxy.NO_PROXY));
+        var proxyAddress = new InetSocketAddress("198.51.100.1", 8080);
+        var proxySelector = ProxySelector.of(proxyAddress);
 
-        assertThat(settings.getTimeout(), is(Duration.ofSeconds(10)));
+        assertThat(settings.getProxySelector()).isSameAs(HttpClient.Builder.NO_PROXY);
+        settings.setProxySelector(proxySelector);
+        assertThat(settings.getProxySelector()).isSameAs(proxySelector);
+        settings.setProxySelector(null);
+        assertThat(settings.getProxySelector()).isEqualTo(HttpClient.Builder.NO_PROXY);
+
+        assertThat(settings.getTimeout()).isEqualTo(Duration.ofSeconds(30));
         settings.setTimeout(Duration.ofMillis(5120));
-        assertThat(settings.getTimeout(), is(Duration.ofMillis(5120)));
+        assertThat(settings.getTimeout()).isEqualTo(Duration.ofMillis(5120));
+
+        var defaultAuthenticator = Authenticator.getDefault();
+        assertThat(settings.getAuthenticator()).isNull();
+        settings.setAuthenticator(defaultAuthenticator);
+        assertThat(settings.getAuthenticator()).isSameAs(defaultAuthenticator);
+
+        assertThat(settings.isCompressionEnabled()).isTrue();
+        settings.setCompressionEnabled(false);
+        assertThat(settings.isCompressionEnabled()).isFalse();
     }
 
     @Test
     public void testInvalidTimeouts() {
-        NetworkSettings settings = new NetworkSettings();
+        var settings = new NetworkSettings();
 
-        try {
-            settings.setTimeout(null);
-            fail("timeout accepted null");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setTimeout(null),
+                "timeout accepted null");
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setTimeout(Duration.ZERO),
+                "timeout accepted zero duration");
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setTimeout(Duration.ofSeconds(20).negated()),
+                "timeout accepted negative duration");
+    }
 
-        try {
-            settings.setTimeout(Duration.ZERO);
-            fail("timeout accepted zero duration");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+    @Test
+    public void testSystemProperty() {
+        assertThat(NetworkSettings.GZIP_PROPERTY_NAME)
+                .startsWith("org.shredzone.acme4j")
+                .contains("gzip");
 
-        try {
-            settings.setTimeout(Duration.ofSeconds(20).negated());
-            fail("timeout accepted negative duration");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        System.clearProperty(NetworkSettings.GZIP_PROPERTY_NAME);
+        var settingsNone = new NetworkSettings();
+        assertThat(settingsNone.isCompressionEnabled()).isTrue();
 
-        try {
-            settings.setTimeout(Duration.ofMillis(Integer.MAX_VALUE + 1L));
-            fail("timeout accepted out of range value");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        System.setProperty(NetworkSettings.GZIP_PROPERTY_NAME, "true");
+        var settingsTrue = new NetworkSettings();
+        assertThat(settingsTrue.isCompressionEnabled()).isTrue();
+
+        System.setProperty(NetworkSettings.GZIP_PROPERTY_NAME, "false");
+        var settingsFalse = new NetworkSettings();
+        assertThat(settingsFalse.isCompressionEnabled()).isFalse();
+
+        System.setProperty(NetworkSettings.GZIP_PROPERTY_NAME, "1234");
+        var settingsNonBoolean = new NetworkSettings();
+        assertThat(settingsNonBoolean.isCompressionEnabled()).isFalse();
     }
 
 }

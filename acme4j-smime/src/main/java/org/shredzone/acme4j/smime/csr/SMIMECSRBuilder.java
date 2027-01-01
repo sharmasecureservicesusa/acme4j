@@ -22,17 +22,16 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.security.KeyPair;
-import java.security.PrivateKey;
 import java.security.interfaces.ECKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 
-import javax.mail.internet.AddressException;
-import javax.mail.internet.InternetAddress;
-
 import edu.umd.cs.findbugs.annotations.Nullable;
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
@@ -42,11 +41,9 @@ import org.bouncycastle.asn1.x509.ExtensionsGenerator;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
-import org.bouncycastle.pkcs.PKCS10CertificationRequestBuilder;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.bouncycastle.util.io.pem.PemObject;
 import org.bouncycastle.util.io.pem.PemWriter;
@@ -60,7 +57,7 @@ import org.shredzone.acme4j.smime.EmailIdentifier;
  * Requires {@code Bouncy Castle}. The {@link org.bouncycastle.jce.provider.BouncyCastleProvider}
  * must also be added as security provider.
  * <p>
- * A {@code javax.mail} implementation must be present in the classpath.
+ * A {@code jakarta.mail} implementation must be present in the classpath.
  *
  * @since 2.12
  */
@@ -146,6 +143,49 @@ public class SMIMECSRBuilder {
     }
 
     /**
+     * Sets an entry of the subject used for the CSR.
+     * <p>
+     * This method is meant as "expert mode" for setting attributes that are not covered
+     * by the other methods. It is at the discretion of the ACME server to accept this
+     * parameter.
+     *
+     * @param attName
+     *         The BCStyle attribute name
+     * @param value
+     *         The value
+     * @throws AddressException
+     *         if a common name is added, but the value is not a valid email address.
+     * @since 2.14
+     */
+    public void addValue(String attName, String value) throws AddressException {
+        var oid = X500Name.getDefaultStyle().attrNameToOID(requireNonNull(attName, "attribute name must not be null"));
+        addValue(oid, value);
+    }
+
+    /**
+     * Sets an entry of the subject used for the CSR
+     * <p>
+     * This method is meant as "expert mode" for setting attributes that are not covered
+     * by the other methods. It is at the discretion of the ACME server to accept this
+     * parameter.
+     *
+     * @param oid
+     *         The OID of the attribute to be added
+     * @param value
+     *         The value
+     * @throws AddressException
+     *         if a common name is added, but the value is not a valid email address.
+     * @since 2.14
+     */
+    public void addValue(ASN1ObjectIdentifier oid, String value) throws AddressException {
+        if (requireNonNull(oid, "OID must not be null").equals(BCStyle.CN)) {
+            addEmail(new InternetAddress(value));
+            return;
+        }
+        namebuilder.addRDN(oid, requireNonNull(value, "attribute value must not be null"));
+    }
+
+    /**
      * Sets the organization.
      * <p>
      * Note that it is at the discretion of the ACME server to accept this parameter.
@@ -214,28 +254,26 @@ public class SMIMECSRBuilder {
         }
 
         try {
-            int ix = 0;
-            GeneralName[] gns = new GeneralName[emaillist.size()];
-            for (InternetAddress email : emaillist) {
+            var ix = 0;
+            var gns = new GeneralName[emaillist.size()];
+            for (var email : emaillist) {
                 gns[ix++] = new GeneralName(GeneralName.rfc822Name, email.getAddress());
             }
-            GeneralNames subjectAltName = new GeneralNames(gns);
+            var subjectAltName = new GeneralNames(gns);
 
-            PKCS10CertificationRequestBuilder p10Builder =
-                            new JcaPKCS10CertificationRequestBuilder(namebuilder.build(), keypair.getPublic());
+            var p10Builder = new JcaPKCS10CertificationRequestBuilder(namebuilder.build(), keypair.getPublic());
 
-            ExtensionsGenerator extensionsGenerator = new ExtensionsGenerator();
+            var extensionsGenerator = new ExtensionsGenerator();
             extensionsGenerator.addExtension(Extension.subjectAlternativeName, false, subjectAltName);
 
-            KeyUsage keyUsage = new KeyUsage(keyUsageType.getKeyUsageBits());
+            var keyUsage = new KeyUsage(keyUsageType.getKeyUsageBits());
             extensionsGenerator.addExtension(Extension.keyUsage, true, keyUsage);
 
             p10Builder.addAttribute(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest, extensionsGenerator.generate());
 
-            PrivateKey pk = keypair.getPrivate();
-            JcaContentSignerBuilder csBuilder = new JcaContentSignerBuilder(
-                            pk instanceof ECKey ? EC_SIGNATURE_ALG : SIGNATURE_ALG);
-            ContentSigner signer = csBuilder.build(pk);
+            var pk = keypair.getPrivate();
+            var csBuilder = new JcaContentSignerBuilder(pk instanceof ECKey ? EC_SIGNATURE_ALG : SIGNATURE_ALG);
+            var signer = csBuilder.build(pk);
 
             csr = p10Builder.build(signer);
         } catch (OperatorCreationException ex) {
@@ -273,7 +311,7 @@ public class SMIMECSRBuilder {
             throw new IllegalStateException("sign CSR first");
         }
 
-        try (PemWriter pw = new PemWriter(w)) {
+        try (var pw = new PemWriter(w)) {
             pw.writeObject(new PemObject("CERTIFICATE REQUEST", getEncoded()));
         }
     }
@@ -291,7 +329,7 @@ public class SMIMECSRBuilder {
 
     @Override
     public String toString() {
-        StringBuilder sb = new StringBuilder();
+        var sb = new StringBuilder();
         sb.append(namebuilder.build());
         if (!emaillist.isEmpty()) {
             sb.append(emaillist.stream()

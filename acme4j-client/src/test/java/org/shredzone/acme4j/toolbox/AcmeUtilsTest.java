@@ -13,43 +13,41 @@
  */
 package org.shredzone.acme4j.toolbox;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.nullValue;
-import static org.junit.Assert.fail;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.shredzone.acme4j.toolbox.AcmeUtils.*;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.security.Security;
 import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.util.List;
+import java.time.temporal.ChronoUnit;
+import java.util.Locale;
+import java.util.stream.Stream;
 
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
-import org.hamcrest.BaseMatcher;
-import org.hamcrest.Description;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
-import org.shredzone.acme4j.toolbox.AcmeUtils.*;
 
 /**
  * Unit tests for {@link AcmeUtils}.
  */
 public class AcmeUtilsTest {
 
-    @BeforeClass
+    @BeforeAll
     public static void setup() {
         Security.addProvider(new BouncyCastleProvider());
     }
@@ -59,8 +57,8 @@ public class AcmeUtilsTest {
      */
     @Test
     public void testPrivateConstructor() throws Exception {
-        Constructor<AcmeUtils> constructor = AcmeUtils.class.getDeclaredConstructor();
-        assertThat(Modifier.isPrivate(constructor.getModifiers()), is(true));
+        var constructor = AcmeUtils.class.getDeclaredConstructor();
+        assertThat(Modifier.isPrivate(constructor.getModifiers())).isTrue();
         constructor.setAccessible(true);
         constructor.newInstance();
     }
@@ -70,8 +68,8 @@ public class AcmeUtilsTest {
      */
     @Test
     public void testSha256HashHexEncode() {
-        String hexEncode = hexEncode(sha256hash("foobar"));
-        assertThat(hexEncode, is("c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2"));
+        var hexEncode = hexEncode(sha256hash("foobar"));
+        assertThat(hexEncode).isEqualTo("c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2");
     }
 
     /**
@@ -79,8 +77,8 @@ public class AcmeUtilsTest {
      */
     @Test
     public void testBase64UrlEncode() {
-        String base64UrlEncode = base64UrlEncode(sha256hash("foobar"));
-        assertThat(base64UrlEncode, is("w6uP8Tcg6K2QR905Rms8iXTlksL6OD1KOWBxTK7wxPI"));
+        var base64UrlEncode = base64UrlEncode(sha256hash("foobar"));
+        assertThat(base64UrlEncode).isEqualTo("w6uP8Tcg6K2QR905Rms8iXTlksL6OD1KOWBxTK7wxPI");
     }
 
     /**
@@ -88,24 +86,54 @@ public class AcmeUtilsTest {
      */
     @Test
     public void testBase64UrlDecode() {
-        byte[] base64UrlDecode = base64UrlDecode("w6uP8Tcg6K2QR905Rms8iXTlksL6OD1KOWBxTK7wxPI");
-        assertThat(base64UrlDecode, is(sha256hash("foobar")));
+        var base64UrlDecode = base64UrlDecode("w6uP8Tcg6K2QR905Rms8iXTlksL6OD1KOWBxTK7wxPI");
+        assertThat(base64UrlDecode).isEqualTo(sha256hash("foobar"));
     }
 
     /**
-     * Test base64 URL validation.
+     * Test base32 encode.
      */
-    @Test
-    public void testBase64UrlValidate() {
-        assertThat(isValidBase64Url(null), is(false));
-        assertThat(isValidBase64Url(""), is(true));
-        assertThat(isValidBase64Url("         "), is(false));
-        assertThat(isValidBase64Url("Zg"), is(true));
-        assertThat(isValidBase64Url("Zg="), is(false));
-        assertThat(isValidBase64Url("Zg=="), is(false));
-        assertThat(isValidBase64Url("Zm9v"), is(true));
-        assertThat(isValidBase64Url("   Zm9v   "), is(false));
-        assertThat(isValidBase64Url("<some>.illegal#Text"), is(false));
+    @ParameterizedTest
+    @CsvSource({    // Test vectors according to RFC 4648 section 10
+            "'',''",
+            "f,MY======",
+            "fo,MZXQ====",
+            "foo,MZXW6===",
+            "foob,MZXW6YQ=",
+            "fooba,MZXW6YTB",
+            "foobar,MZXW6YTBOI======",
+    })
+    public void testBase32Encode(String unencoded, String encoded) {
+        assertThat(base32Encode(unencoded.getBytes(UTF_8))).isEqualTo(encoded);
+    }
+
+    /**
+     * Test base64 URL validation for valid values
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            "Zg",
+            "Zm9v",
+    })
+    public void testBase64UrlValid(String url) {
+        assertThat(isValidBase64Url(url)).isTrue();
+    }
+
+    /**
+     * Test base64 URL validation for invalid values
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "         ",
+            "Zg=",
+            "Zg==",
+            "   Zm9v   ",
+            "<some>.illegal#Text",
+    })
+    @NullSource
+    public void testBase64UrlInvalid(String url) {
+        assertThat(isValidBase64Url(url)).isFalse();
     }
 
     /**
@@ -114,57 +142,64 @@ public class AcmeUtilsTest {
     @Test
     public void testToAce() {
         // Test ASCII domains in different notations
-        assertThat(toAce("example.com"), is("example.com"));
-        assertThat(toAce("   example.com  "), is("example.com"));
-        assertThat(toAce("ExAmPlE.CoM"), is("example.com"));
-        assertThat(toAce("foo.example.com"), is("foo.example.com"));
-        assertThat(toAce("bar.foo.example.com"), is("bar.foo.example.com"));
+        assertThat(toAce("example.com")).isEqualTo("example.com");
+        assertThat(toAce("   example.com  ")).isEqualTo("example.com");
+        assertThat(toAce("ExAmPlE.CoM")).isEqualTo("example.com");
+        assertThat(toAce("foo.example.com")).isEqualTo("foo.example.com");
+        assertThat(toAce("bar.foo.example.com")).isEqualTo("bar.foo.example.com");
 
         // Test IDN domains
-        assertThat(toAce("ExÄmþle.¢öM"), is("xn--exmle-hra7p.xn--m-7ba6w"));
+        assertThat(toAce("ExÄmþle.¢öM")).isEqualTo("xn--exmle-hra7p.xn--m-7ba6w");
 
         // Test alternate separators
-        assertThat(toAce("example\u3002com"), is("example.com"));
-        assertThat(toAce("example\uff0ecom"), is("example.com"));
-        assertThat(toAce("example\uff61com"), is("example.com"));
+        assertThat(toAce("example\u3002com")).isEqualTo("example.com");
+        assertThat(toAce("example\uff0ecom")).isEqualTo("example.com");
+        assertThat(toAce("example\uff61com")).isEqualTo("example.com");
 
         // Test ACE encoded domains, they must not change
-        assertThat(toAce("xn--exmle-hra7p.xn--m-7ba6w"),
-                                  is("xn--exmle-hra7p.xn--m-7ba6w"));
+        assertThat(toAce("xn--exmle-hra7p.xn--m-7ba6w"))
+                .isEqualTo("xn--exmle-hra7p.xn--m-7ba6w");
     }
 
     /**
      * Test valid strings.
      */
-    @Test
-    public void testParser() {
-        assertThat(parseTimestamp("2015-12-27T22:58:35.006769519Z"), isDate(2015, 12, 27, 22, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.00676951Z"), isDate(2015, 12, 27, 22, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.0067695Z"), isDate(2015, 12, 27, 22, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.006769Z"), isDate(2015, 12, 27, 22, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.00676Z"), isDate(2015, 12, 27, 22, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.0067Z"), isDate(2015, 12, 27, 22, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.006Z"), isDate(2015, 12, 27, 22, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.01Z"), isDate(2015, 12, 27, 22, 58, 35, 10));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.2Z"), isDate(2015, 12, 27, 22, 58, 35, 200));
-        assertThat(parseTimestamp("2015-12-27T22:58:35Z"), isDate(2015, 12, 27, 22, 58, 35));
-        assertThat(parseTimestamp("2015-12-27t22:58:35z"), isDate(2015, 12, 27, 22, 58, 35));
+    @ParameterizedTest
+    @MethodSource("provideTimestamps")
+    public void testParser(String input, String expected) {
+        Arguments.of(input, expected, within(1, ChronoUnit.MILLIS));
+    }
 
-        assertThat(parseTimestamp("2015-12-27T22:58:35.006769519+02:00"), isDate(2015, 12, 27, 20, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.006+02:00"), isDate(2015, 12, 27, 20, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35+02:00"), isDate(2015, 12, 27, 20, 58, 35));
+    private static Stream<Arguments> provideTimestamps() {
+        return Stream.of(
+            Arguments.of("2015-12-27T22:58:35.006769519Z", "2015-12-27T22:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.00676951Z", "2015-12-27T22:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.0067695Z", "2015-12-27T22:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.006769Z", "2015-12-27T22:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.00676Z", "2015-12-27T22:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.0067Z", "2015-12-27T22:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.006Z", "2015-12-27T22:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.01Z", "2015-12-27T22:58:35.010Z"),
+            Arguments.of("2015-12-27T22:58:35.2Z", "2015-12-27T22:58:35.200Z"),
+            Arguments.of("2015-12-27T22:58:35Z", "2015-12-27T22:58:35.000Z"),
+            Arguments.of("2015-12-27t22:58:35z", "2015-12-27T22:58:35.000Z"),
 
-        assertThat(parseTimestamp("2015-12-27T21:58:35.006769519-02:00"), isDate(2015, 12, 27, 23, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T21:58:35.006-02:00"), isDate(2015, 12, 27, 23, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T21:58:35-02:00"), isDate(2015, 12, 27, 23, 58, 35));
+            Arguments.of("2015-12-27T22:58:35.006769519+02:00", "2015-12-27T20:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.006+02:00", "2015-12-27T20:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35+02:00", "2015-12-27T20:58:35.000Z"),
 
-        assertThat(parseTimestamp("2015-12-27T22:58:35.006769519+0200"), isDate(2015, 12, 27, 20, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35.006+0200"), isDate(2015, 12, 27, 20, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T22:58:35+0200"), isDate(2015, 12, 27, 20, 58, 35));
+            Arguments.of("2015-12-27T21:58:35.006769519-02:00", "2015-12-27T23:58:35.006Z"),
+            Arguments.of("2015-12-27T21:58:35.006-02:00", "2015-12-27T23:58:35.006Z"),
+            Arguments.of("2015-12-27T21:58:35-02:00", "2015-12-27T23:58:35.000Z"),
 
-        assertThat(parseTimestamp("2015-12-27T21:58:35.006769519-0200"), isDate(2015, 12, 27, 23, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T21:58:35.006-0200"), isDate(2015, 12, 27, 23, 58, 35, 6));
-        assertThat(parseTimestamp("2015-12-27T21:58:35-0200"), isDate(2015, 12, 27, 23, 58, 35));
+            Arguments.of("2015-12-27T22:58:35.006769519+0200", "2015-12-27T20:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35.006+0200", "2015-12-27T20:58:35.006Z"),
+            Arguments.of("2015-12-27T22:58:35+0200", "2015-12-27T20:58:35.000Z"),
+
+            Arguments.of("2015-12-27T21:58:35.006769519-0200", "2015-12-27T23:58:35.006Z"),
+            Arguments.of("2015-12-27T21:58:35.006-0200", "2015-12-27T23:58:35.006Z"),
+            Arguments.of("2015-12-27T21:58:35-0200", "2015-12-27T23:58:35.000Z")
+        );
     }
 
     /**
@@ -172,33 +207,37 @@ public class AcmeUtilsTest {
      */
     @Test
     public void testInvalid() {
-        try {
-            parseTimestamp("");
-            fail("accepted empty string");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        assertThrows(IllegalArgumentException.class,
+                () -> parseTimestamp(""),
+                "accepted empty string");
+        assertThrows(IllegalArgumentException.class,
+                () -> parseTimestamp("abc"),
+                "accepted nonsense string");
+        assertThrows(IllegalArgumentException.class,
+                () -> parseTimestamp("2015-12-27"),
+                "accepted date only string");
+        assertThrows(IllegalArgumentException.class,
+                () -> parseTimestamp("2015-12-27T"),
+                "accepted string without time");
+    }
 
-        try {
-            parseTimestamp("abc");
-            fail("accepted nonsense string");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
-
-        try {
-            parseTimestamp("2015-12-27");
-            fail("accepted year only string");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
-
-        try {
-            parseTimestamp("2015-12-27T");
-            fail("accepted year only string");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+    /**
+     * Test that locales are correctly converted to language headers.
+     */
+    @Test
+    public void testLocaleToLanguageHeader() {
+        assertThat(localeToLanguageHeader(Locale.ENGLISH))
+                .isEqualTo("en,*;q=0.1");
+        assertThat(localeToLanguageHeader(new Locale("en", "US")))
+                .isEqualTo("en-US,en;q=0.8,*;q=0.1");
+        assertThat(localeToLanguageHeader(Locale.GERMAN))
+                .isEqualTo("de,*;q=0.1");
+        assertThat(localeToLanguageHeader(Locale.GERMANY))
+                .isEqualTo("de-DE,de;q=0.8,*;q=0.1");
+        assertThat(localeToLanguageHeader(new Locale("")))
+                .isEqualTo("*");
+        assertThat(localeToLanguageHeader(null))
+                .isEqualTo("*");
     }
 
     /**
@@ -206,9 +245,9 @@ public class AcmeUtilsTest {
      */
     @Test
     public void testStripErrorPrefix() {
-        assertThat(stripErrorPrefix("urn:ietf:params:acme:error:unauthorized"), is("unauthorized"));
-        assertThat(stripErrorPrefix("urn:somethingelse:error:message"), is(nullValue()));
-        assertThat(stripErrorPrefix(null), is(nullValue()));
+        assertThat(stripErrorPrefix("urn:ietf:params:acme:error:unauthorized")).isEqualTo("unauthorized");
+        assertThat(stripErrorPrefix("urn:somethingelse:error:message")).isNull();
+        assertThat(stripErrorPrefix(null)).isNull();
     }
 
     /**
@@ -217,54 +256,53 @@ public class AcmeUtilsTest {
      */
     @Test
     public void testWriteToPem() throws IOException, CertificateEncodingException {
-        List<X509Certificate> certChain = TestUtils.createCertificate();
+        var certChain = TestUtils.createCertificate("/cert.pem");
 
-        ByteArrayOutputStream pemFile = new ByteArrayOutputStream();
-        try (Writer w = new OutputStreamWriter(pemFile)) {
-            for (X509Certificate cert : certChain) {
+        var pemFile = new ByteArrayOutputStream();
+        try (var w = new OutputStreamWriter(pemFile)) {
+            for (var cert : certChain) {
                 AcmeUtils.writeToPem(cert.getEncoded(), AcmeUtils.PemLabel.CERTIFICATE, w);
             }
         }
 
-        ByteArrayOutputStream originalFile = new ByteArrayOutputStream();
-        try (InputStream in = getClass().getResourceAsStream("/cert.pem")) {
-            byte[] buffer = new byte[2048];
+        var originalFile = new ByteArrayOutputStream();
+        try (var in = getClass().getResourceAsStream("/cert.pem")) {
+            var buffer = new byte[2048];
             int len;
             while ((len = in.read(buffer)) >= 0) {
                 originalFile.write(buffer, 0, len);
             }
         }
 
-        assertThat(pemFile.toByteArray(), is(originalFile.toByteArray()));
+        assertThat(pemFile.toByteArray()).isEqualTo(originalFile.toByteArray());
     }
 
     /**
-     * Test {@link AcmeUtils#getContentType(String)}.
+     * Test {@link AcmeUtils#getContentType(String)} for JSON types.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "application/json",
+            "application/json; charset=utf-8",
+            "application/json; charset=utf-8 (Plain text)",
+            "application/json; charset=\"utf-8\"",
+            "application/json; charset=\"UTF-8\"; foo=4",
+            " application/json ;foo=4",
+    })
+    public void testGetContentTypeForJson(String contentType) {
+        assertThat(AcmeUtils.getContentType(contentType)).isEqualTo("application/json");
+    }
+
+    /**
+     * Test {@link AcmeUtils#getContentType(String)} with other types.
      */
     @Test
     public void testGetContentType() {
-        assertThat(AcmeUtils.getContentType(null), is(nullValue()));
-        assertThat(AcmeUtils.getContentType("application/json"),
-                        is("application/json"));
-        assertThat(AcmeUtils.getContentType("Application/Problem+JSON"),
-                        is("application/problem+json"));
-        assertThat(AcmeUtils.getContentType("application/json; charset=utf-8"),
-                        is("application/json"));
-        assertThat(AcmeUtils.getContentType("application/json; charset=utf-8 (Plain text)"),
-                        is("application/json"));
-        assertThat(AcmeUtils.getContentType("application/json; charset=\"utf-8\""),
-                        is("application/json"));
-        assertThat(AcmeUtils.getContentType("application/json; charset=\"UTF-8\"; foo=4"),
-                        is("application/json"));
-        assertThat(AcmeUtils.getContentType(" application/json ;foo=4"),
-                        is("application/json"));
-
-        try {
-            AcmeUtils.getContentType("application/json; charset=\"iso-8859-1\"");
-            fail("Accepted bad charset");
-        } catch (AcmeProtocolException ex) {
-            // expected
-        }
+        assertThat(AcmeUtils.getContentType(null)).isNull();
+        assertThat(AcmeUtils.getContentType("Application/Problem+JSON"))
+                .isEqualTo("application/problem+json");
+        assertThrows(AcmeProtocolException.class,
+                () -> AcmeUtils.getContentType("application/json; charset=\"iso-8859-1\""));
     }
 
     /**
@@ -275,81 +313,15 @@ public class AcmeUtilsTest {
     public void testValidateContact() {
         AcmeUtils.validateContact(URI.create("mailto:foo@example.com"));
 
-        try {
-            AcmeUtils.validateContact(URI.create("mailto:foo@example.com,bar@example.com"));
-            fail("multiple recipients are accepted");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
-
-        try {
-            AcmeUtils.validateContact(URI.create("mailto:foo@example.com?to=bar@example.com"));
-            fail("hfields are accepted");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
-
-        try {
-            AcmeUtils.validateContact(URI.create("mailto:?to=foo@example.com"));
-            fail("hfields are accepted");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
-    }
-
-    /**
-     * Matches the given time.
-     */
-    private InstantMatcher isDate(int year, int month, int dom, int hour, int minute, int second) {
-        return isDate(year, month, dom, hour, minute, second, 0);
-    }
-
-    /**
-     * Matches the given time and milliseconds.
-     */
-    private InstantMatcher isDate(int year, int month, int dom, int hour, int minute, int second, int ms) {
-        Instant cmp = ZonedDateTime.of(
-                    year, month, dom, hour, minute, second, ms * 1_000_000,
-                    ZoneId.of("UTC")).toInstant();
-        return new InstantMatcher(cmp);
-    }
-
-    /**
-     * Date matcher that gives a readable output on mismatch.
-     */
-    private static class InstantMatcher extends BaseMatcher<Instant> {
-        private final Instant cmp;
-        private final DateTimeFormatter dtf = DateTimeFormatter.ISO_INSTANT;
-
-        public InstantMatcher(Instant cmp) {
-            this.cmp = cmp;
-        }
-
-        @Override
-        public boolean matches(Object item) {
-            if (!(item instanceof Instant)) {
-                return false;
-            }
-
-            Instant date = (Instant) item;
-            return date.equals(cmp);
-        }
-
-        @Override
-        public void describeTo(Description description) {
-            description.appendValue(dtf.format(cmp));
-        }
-
-        @Override
-        public void describeMismatch(Object item, Description description) {
-            if (!(item instanceof Instant)) {
-                description.appendText("is not an Instant");
-                return;
-            }
-
-            Instant date = (Instant) item;
-            description.appendText("was ").appendValue(dtf.format(date));
-        }
+        assertThrows(IllegalArgumentException.class,
+                () -> AcmeUtils.validateContact(URI.create("mailto:foo@example.com,bar@example.com")),
+                "multiple recipients are accepted");
+        assertThrows(IllegalArgumentException.class,
+                () -> AcmeUtils.validateContact(URI.create("mailto:foo@example.com?to=bar@example.com")),
+                "hfields are accepted");
+        assertThrows(IllegalArgumentException.class,
+                () -> AcmeUtils.validateContact(URI.create("mailto:?to=foo@example.com")),
+                "only hfields are accepted");
     }
 
 }

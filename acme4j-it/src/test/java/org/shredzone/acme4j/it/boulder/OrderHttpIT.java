@@ -13,29 +13,18 @@
  */
 package org.shredzone.acme4j.it.boulder;
 
-import static java.util.concurrent.TimeUnit.SECONDS;
-import static org.awaitility.Awaitility.await;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.junit.Assert.fail;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
 import java.security.KeyPair;
-import java.security.cert.X509Certificate;
+import java.time.Duration;
 
-import org.junit.Test;
-import org.shredzone.acme4j.Account;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.AccountBuilder;
-import org.shredzone.acme4j.Authorization;
-import org.shredzone.acme4j.Certificate;
-import org.shredzone.acme4j.Order;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.Status;
 import org.shredzone.acme4j.challenge.Http01Challenge;
-import org.shredzone.acme4j.exception.AcmeException;
-import org.shredzone.acme4j.exception.AcmeLazyLoadingException;
 import org.shredzone.acme4j.it.BammBammClient;
-import org.shredzone.acme4j.util.CSRBuilder;
 import org.shredzone.acme4j.util.KeyPairUtils;
 
 /**
@@ -44,6 +33,7 @@ import org.shredzone.acme4j.util.KeyPairUtils;
 public class OrderHttpIT {
 
     private static final String TEST_DOMAIN = "example.com";
+    private static final Duration TIMEOUT = Duration.ofSeconds(30L);
 
     private final String bammbammUrl = System.getProperty("bammbammUrl", "http://localhost:14001");
 
@@ -54,58 +44,43 @@ public class OrderHttpIT {
      */
     @Test
     public void testHttpValidation() throws Exception {
-        Session session = new Session(boulderURI());
-        KeyPair keyPair = createKeyPair();
+        var session = new Session(boulderURI());
+        var keyPair = createKeyPair();
 
-        Account account = new AccountBuilder()
+        var account = new AccountBuilder()
                     .agreeToTermsOfService()
                     .useKeyPair(keyPair)
                     .create(session);
 
-        KeyPair domainKeyPair = createKeyPair();
+        var domainKeyPair = createKeyPair();
 
-        Order order = account.newOrder().domain(TEST_DOMAIN).create();
+        var order = account.newOrder().domain(TEST_DOMAIN).create();
 
-        for (Authorization auth : order.getAuthorizations()) {
-            Http01Challenge challenge = auth.findChallenge(Http01Challenge.TYPE);
-            assertThat(challenge, is(notNullValue()));
+        for (var auth : order.getAuthorizations()) {
+            var challenge = auth.findChallenge(Http01Challenge.class).orElseThrow();
 
             client.httpAddToken(challenge.getToken(), challenge.getAuthorization());
 
             challenge.trigger();
+            challenge.waitForCompletion(TIMEOUT);
 
-            await()
-                .pollInterval(1, SECONDS)
-                .timeout(30, SECONDS)
-                .conditionEvaluationListener(cond -> updateAuth(auth))
-                .until(auth::getStatus, not(oneOf(Status.PENDING, Status.PROCESSING)));
-
-            if (auth.getStatus() != Status.VALID) {
-                fail("Authorization failed");
-            }
+            assertThat(challenge.getStatus()).isEqualTo(Status.VALID);
+            assertThat(auth.getStatus()).isEqualTo(Status.VALID);
 
             client.httpRemoveToken(challenge.getToken());
         }
 
-        CSRBuilder csr = new CSRBuilder();
-        csr.addDomain(TEST_DOMAIN);
-        csr.sign(domainKeyPair);
-        byte[] encodedCsr = csr.getEncoded();
+        order.waitUntilReady(TIMEOUT);
+        assertThat(order.getStatus()).isEqualTo(Status.READY);
 
-        order.execute(encodedCsr);
+        order.execute(domainKeyPair);
+        order.waitForCompletion(TIMEOUT);
+        assertThat(order.getStatus()).isEqualTo(Status.VALID);
 
-        await()
-            .pollInterval(1, SECONDS)
-            .timeout(30, SECONDS)
-            .conditionEvaluationListener(cond -> updateOrder(order))
-            .until(order::getStatus, not(oneOf(Status.PENDING, Status.PROCESSING)));
-
-        Certificate certificate = order.getCertificate();
-        X509Certificate cert = certificate.getCertificate();
-        assertThat(cert, not(nullValue()));
-        assertThat(cert.getNotAfter(), not(nullValue()));
-        assertThat(cert.getNotBefore(), not(nullValue()));
-        assertThat(cert.getSubjectX500Principal().getName(), containsString("CN=" + TEST_DOMAIN));
+        var cert = order.getCertificate().getCertificate();
+        assertThat(cert.getNotAfter()).isNotNull();
+        assertThat(cert.getNotBefore()).isNotNull();
+        assertThat(cert.getSubjectX500Principal().getName()).contains("CN=" + TEST_DOMAIN);
     }
 
     /**
@@ -122,34 +97,6 @@ public class OrderHttpIT {
      */
     protected KeyPair createKeyPair() {
         return KeyPairUtils.createKeyPair(2048);
-    }
-
-    /**
-     * Safely updates the authorization, catching checked exceptions.
-     *
-     * @param auth
-     *            {@link Authorization} to update
-     */
-    private void updateAuth(Authorization auth) {
-        try {
-            auth.update();
-        } catch (AcmeException ex) {
-            throw new AcmeLazyLoadingException(auth, ex);
-        }
-    }
-
-    /**
-     * Safely updates the order, catching checked exceptions.
-     *
-     * @param order
-     *            {@link Order} to update
-     */
-    private void updateOrder(Order order) {
-        try {
-            order.update();
-        } catch (AcmeException ex) {
-            throw new AcmeLazyLoadingException(order, ex);
-        }
     }
 
 }

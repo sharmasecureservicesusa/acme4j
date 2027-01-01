@@ -44,9 +44,9 @@ public class LetsEncryptAcmeProvider extends AbstractAcmeProvider {
 
     @Override
     public URL resolve(URI serverUri) {
-        String path = serverUri.getPath();
+        var path = serverUri.getPath();
         String directoryUrl;
-        if (path == null || "".equals(path) || "/".equals(path) || "/v02".equals(path)) {
+        if (path == null || path.isEmpty() || "/".equals(path) || "/v02".equals(path)) {
             directoryUrl = V02_DIRECTORY_URL;
         } else if ("/staging".equals(path)) {
             directoryUrl = STAGING_DIRECTORY_URL;
@@ -55,7 +55,7 @@ public class LetsEncryptAcmeProvider extends AbstractAcmeProvider {
         }
 
         try {
-            return new URL(directoryUrl);
+            return URI.create(directoryUrl).toURL();
         } catch (MalformedURLException ex) {
             throw new AcmeProtocolException(directoryUrl, ex);
         }

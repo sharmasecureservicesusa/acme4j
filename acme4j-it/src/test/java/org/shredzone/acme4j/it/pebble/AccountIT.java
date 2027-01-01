@@ -13,16 +13,13 @@
  */
 package org.shredzone.acme4j.it.pebble;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.contains;
-import static org.hamcrest.Matchers.is;
-import static org.junit.Assert.fail;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.net.URI;
-import java.net.URL;
 import java.security.KeyPair;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.Account;
 import org.shredzone.acme4j.AccountBuilder;
 import org.shredzone.acme4j.Login;
@@ -42,33 +39,32 @@ public class AccountIT extends PebbleITBase {
      */
     @Test
     public void testCreate() throws AcmeException {
-        KeyPair keyPair = createKeyPair();
-        Session session = new Session(pebbleURI());
+        var keyPair = createKeyPair();
+        var session = new Session(pebbleURI());
 
         // Register a new user
-        Login login = new AccountBuilder()
+        var login = new AccountBuilder()
                         .addContact("mailto:acme@example.com")
                         .agreeToTermsOfService()
                         .useKeyPair(keyPair)
                         .createLogin(session);
 
-        URL location = login.getAccountLocation();
+        var location = login.getAccount().getLocation();
         assertIsPebbleUrl(location);
 
         // Check registered data
-        Account acct = login.getAccount();
-        assertThat(acct.getLocation(), is(location));
-        assertThat(acct.getContacts(), contains(URI.create("mailto:acme@example.com")));
-        assertThat(acct.getStatus(), is(Status.VALID));
+        var acct = login.getAccount();
+        assertThat(acct.getLocation()).isEqualTo(location);
+        assertThat(acct.getContacts()).contains(URI.create("mailto:acme@example.com"));
+        assertThat(acct.getStatus()).isEqualTo(Status.VALID);
 
         // Bind another Account object
-        Session session2 = new Session(pebbleURI());
-        Login login2 = new Login(location, keyPair, session2);
-        assertThat(login2.getAccountLocation(), is(location));
-        Account acct2 = login2.getAccount();
-        assertThat(acct2.getLocation(), is(location));
-        assertThat(acct2.getContacts(), contains(URI.create("mailto:acme@example.com")));
-        assertThat(acct2.getStatus(), is(Status.VALID));
+        var session2 = new Session(pebbleURI());
+        var login2 = new Login(location, keyPair, session2);
+        var acct2 = login2.getAccount();
+        assertThat(acct2.getLocation()).isEqualTo(location);
+        assertThat(acct2.getContacts()).contains(URI.create("mailto:acme@example.com"));
+        assertThat(acct2.getStatus()).isEqualTo(Status.VALID);
     }
 
     /**
@@ -76,31 +72,31 @@ public class AccountIT extends PebbleITBase {
      */
     @Test
     public void testReCreate() throws AcmeException {
-        KeyPair keyPair = createKeyPair();
+        var keyPair = createKeyPair();
 
         // Register a new user
-        Session session1 = new Session(pebbleURI());
-        Login login1 = new AccountBuilder()
+        var session1 = new Session(pebbleURI());
+        var login1 = new AccountBuilder()
                         .addContact("mailto:acme@example.com")
                         .agreeToTermsOfService()
                         .useKeyPair(keyPair)
                         .createLogin(session1);
 
-        URL location1 = login1.getAccountLocation();
+        var location1 = login1.getAccount().getLocation();
         assertIsPebbleUrl(location1);
 
         // Try to register the same account again
-        Session session2 = new Session(pebbleURI());
-        Login login2 = new AccountBuilder()
+        var session2 = new Session(pebbleURI());
+        var login2 = new AccountBuilder()
                         .addContact("mailto:acme@example.com")
                         .agreeToTermsOfService()
                         .useKeyPair(keyPair)
                         .createLogin(session2);
 
-        URL location2 = login2.getAccountLocation();
+        var location2 = login2.getAccount().getLocation();
         assertIsPebbleUrl(location2);
 
-        assertThat(location1, is(location2));
+        assertThat(location1).isEqualTo(location2);
     }
 
     /**
@@ -108,27 +104,27 @@ public class AccountIT extends PebbleITBase {
      */
     @Test
     public void testCreateOnlyExisting() throws AcmeException {
-        KeyPair keyPair = createKeyPair();
+        var keyPair = createKeyPair();
 
-        Session session1 = new Session(pebbleURI());
-        Login login1 = new AccountBuilder()
+        var session1 = new Session(pebbleURI());
+        var login1 = new AccountBuilder()
                         .agreeToTermsOfService()
                         .useKeyPair(keyPair)
                         .createLogin(session1);
 
-        URL location1 = login1.getAccountLocation();
+        var location1 = login1.getAccount().getLocation();
         assertIsPebbleUrl(location1);
 
-        Session session2 = new Session(pebbleURI());
-        Login login2 = new AccountBuilder()
+        var session2 = new Session(pebbleURI());
+        var login2 = new AccountBuilder()
                         .onlyExisting()
                         .useKeyPair(keyPair)
                         .createLogin(session2);
 
-        URL location2 = login2.getAccountLocation();
+        var location2 = login2.getAccount().getLocation();
         assertIsPebbleUrl(location2);
 
-        assertThat(location1, is(location2));
+        assertThat(location1).isEqualTo(location2);
     }
 
     /**
@@ -136,15 +132,13 @@ public class AccountIT extends PebbleITBase {
      * error is returned.
      */
     @Test
-    public void testNotExisting() throws AcmeException {
-        try {
+    public void testNotExisting() {
+        var ex = assertThrows(AcmeServerException.class, () -> {
             KeyPair keyPair = createKeyPair();
             Session session = new Session(pebbleURI());
             new AccountBuilder().onlyExisting().useKeyPair(keyPair).create(session);
-            fail("onlyExisting flag was ignored");
-        } catch (AcmeServerException ex) {
-            assertThat(ex.getType(), is(URI.create("urn:ietf:params:acme:error:accountDoesNotExist")));
-        }
+        });
+        assertThat(ex.getType()).isEqualTo(URI.create("urn:ietf:params:acme:error:accountDoesNotExist"));
     }
 
     /**
@@ -152,28 +146,28 @@ public class AccountIT extends PebbleITBase {
      */
     @Test
     public void testModify() throws AcmeException {
-        KeyPair keyPair = createKeyPair();
-        Session session = new Session(pebbleURI());
+        var keyPair = createKeyPair();
+        var session = new Session(pebbleURI());
 
-        Account acct = new AccountBuilder()
+        var acct = new AccountBuilder()
                         .addContact("mailto:acme@example.com")
                         .agreeToTermsOfService()
                         .useKeyPair(keyPair)
                         .create(session);
-        URL location = acct.getLocation();
+        var location = acct.getLocation();
         assertIsPebbleUrl(location);
 
         acct.modify().addContact("mailto:acme2@example.com").commit();
 
-        assertThat(acct.getContacts(), contains(
+        assertThat(acct.getContacts()).contains(
                         URI.create("mailto:acme@example.com"),
-                        URI.create("mailto:acme2@example.com")));
+                        URI.create("mailto:acme2@example.com"));
 
         // Still the same after updating
-        acct.update();
-        assertThat(acct.getContacts(), contains(
+        acct.fetch();
+        assertThat(acct.getContacts()).contains(
                         URI.create("mailto:acme@example.com"),
-                        URI.create("mailto:acme2@example.com")));
+                        URI.create("mailto:acme2@example.com"));
     }
 
     /**
@@ -181,30 +175,27 @@ public class AccountIT extends PebbleITBase {
      */
     @Test
     public void testKeyChange() throws AcmeException {
-        KeyPair keyPair = createKeyPair();
-        Session session = new Session(pebbleURI());
+        var keyPair = createKeyPair();
+        var session = new Session(pebbleURI());
 
-        Account acct = new AccountBuilder()
+        var acct = new AccountBuilder()
                         .agreeToTermsOfService()
                         .useKeyPair(keyPair)
                         .create(session);
-        URL location = acct.getLocation();
+        var location = acct.getLocation();
 
-        KeyPair newKeyPair = createKeyPair();
+        var newKeyPair = createKeyPair();
         acct.changeKey(newKeyPair);
 
-        try {
+        assertThrows(AcmeServerException.class, () -> {
             Session sessionOldKey = new Session(pebbleURI());
             Account oldAccount = sessionOldKey.login(location, keyPair).getAccount();
-            oldAccount.update();
-            fail("Old account key is still accessible");
-        } catch (AcmeServerException ex) {
-            // Expected
-        }
+            oldAccount.fetch();
+        }, "Old account key is still accessible");
 
-        Session sessionNewKey = new Session(pebbleURI());
-        Account newAccount = sessionNewKey.login(location, newKeyPair).getAccount();
-        assertThat(newAccount.getStatus(), is(Status.VALID));
+        var sessionNewKey = new Session(pebbleURI());
+        var newAccount = sessionNewKey.login(location, newKeyPair).getAccount();
+        assertThat(newAccount.getStatus()).isEqualTo(Status.VALID);
     }
 
     /**
@@ -212,29 +203,28 @@ public class AccountIT extends PebbleITBase {
      */
     @Test
     public void testDeactivate() throws AcmeException {
-        KeyPair keyPair = createKeyPair();
-        Session session = new Session(pebbleURI());
+        var keyPair = createKeyPair();
+        var session = new Session(pebbleURI());
 
-        Account acct = new AccountBuilder()
+        var acct = new AccountBuilder()
                         .agreeToTermsOfService()
                         .useKeyPair(keyPair)
                         .create(session);
-        URL location = acct.getLocation();
+        var location = acct.getLocation();
 
         acct.deactivate();
 
         // Make sure it is deactivated now...
-        assertThat(acct.getStatus(), is(Status.DEACTIVATED));
+        assertThat(acct.getStatus()).isEqualTo(Status.DEACTIVATED);
 
         // Make sure account cannot be accessed any more...
-        try {
+        var ex = assertThrows(AcmeUnauthorizedException.class,
+                () -> {
             Session session2 = new Session(pebbleURI());
             Account acct2 = session2.login(location, keyPair).getAccount();
-            acct2.update();
-            fail("Account can still be accessed");
-        } catch (AcmeUnauthorizedException ex) {
-            assertThat(ex.getMessage(), is("Account has been deactivated"));
-        }
+            acct2.fetch();
+        }, "Account can still be accessed");
+        assertThat(ex.getMessage()).isEqualTo("Account has been deactivated");
     }
 
 }

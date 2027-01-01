@@ -13,13 +13,11 @@
  */
 package org.shredzone.acme4j.exception;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.notNullValue;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link AcmeNetworkException}.
@@ -28,12 +26,12 @@ public class AcmeNetworkExceptionTest {
 
     @Test
     public void testAcmeNetworkException() {
-        IOException cause = new IOException("Network not reachable");
+        var cause = new IOException("Network not reachable");
 
-        AcmeNetworkException ex = new AcmeNetworkException(cause);
+        var ex = new AcmeNetworkException(cause);
 
-        assertThat(ex.getMessage(), notNullValue());
-        assertThat(ex.getCause(), is(cause));
+        assertThat(ex.getMessage()).isNotNull();
+        assertThat(ex.getCause()).isEqualTo(cause);
     }
 
 }

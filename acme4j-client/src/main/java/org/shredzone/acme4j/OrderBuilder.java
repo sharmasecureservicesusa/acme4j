@@ -15,25 +15,29 @@ package org.shredzone.acme4j;
 
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.toList;
+import static org.shredzone.acme4j.toolbox.AcmeUtils.getRenewalUniqueIdentifier;
 
-import java.net.URL;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.Objects;
 import java.util.Set;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
-import org.shredzone.acme4j.connector.Connection;
 import org.shredzone.acme4j.connector.Resource;
 import org.shredzone.acme4j.exception.AcmeException;
-import org.shredzone.acme4j.exception.AcmeProtocolException;
+import org.shredzone.acme4j.exception.AcmeNotSupportedException;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * A builder for a new {@link Order} object.
+ * Start a new certificate {@link Order}.
+ * <p>
+ * Use {@link Login#newOrder()} or {@link Account#newOrder()} to create a new
+ * {@link OrderBuilder} instance. Both methods are identical.
  */
 public class OrderBuilder {
     private static final Logger LOG = LoggerFactory.getLogger(OrderBuilder.class);
@@ -43,12 +47,14 @@ public class OrderBuilder {
     private final Set<Identifier> identifierSet = new LinkedHashSet<>();
     private @Nullable Instant notBefore;
     private @Nullable Instant notAfter;
+    private @Nullable String replaces;
     private boolean autoRenewal;
     private @Nullable Instant autoRenewalStart;
     private @Nullable Instant autoRenewalEnd;
     private @Nullable Duration autoRenewalLifetime;
     private @Nullable Duration autoRenewalLifetimeAdjust;
     private boolean autoRenewalGet;
+    private @Nullable String profile;
 
     /**
      * Create a new {@link OrderBuilder}.
@@ -82,7 +88,7 @@ public class OrderBuilder {
      * @return itself
      */
     public OrderBuilder domains(String... domains) {
-        for (String domain : requireNonNull(domains, "domains")) {
+        for (var domain : requireNonNull(domains, "domains")) {
             domain(domain);
         }
         return this;
@@ -157,18 +163,17 @@ public class OrderBuilder {
     }
 
     /**
-     * Enables short-term automatic renewal of the certificate. Must be supported by the
-     * CA.
+     * Enables short-term automatic renewal of the certificate, if supported by the CA.
      * <p>
-     * Automatic renewals cannot be combined with {@link #notBefore(Instant)} or {@link
-     * #notAfter(Instant)}.
+     * Automatic renewals cannot be combined with {@link #notBefore(Instant)} or
+     * {@link #notAfter(Instant)}.
      *
      * @return itself
      * @since 2.3
      */
     public OrderBuilder autoRenewal() {
         if (notBefore != null || notAfter != null) {
-            throw new IllegalArgumentException("cannot combine notBefore/notAfter with autoRenewalOr");
+            throw new IllegalArgumentException("cannot combine notBefore/notAfter with autoRenewal");
         }
         this.autoRenewal = true;
         return this;
@@ -251,7 +256,8 @@ public class OrderBuilder {
      * order for this option to work.
      * <p>
      * This option is only needed if you plan to fetch the STAR certificate via other
-     * means than by using acme4j.
+     * means than by using acme4j. acme4j is fetching certificates via POST-as-GET
+     * request.
      * <p>
      * Implies {@link #autoRenewal()}.
      *
@@ -265,6 +271,74 @@ public class OrderBuilder {
     }
 
     /**
+     * Notifies the CA of the desired profile of the ordered certificate.
+     * <p>
+     * Optional, only supported if the CA supports profiles. However, in this case the
+     * client <em>may</em> include this field.
+     *
+     * @param profile
+     *         Identifier of the desired profile
+     * @return itself
+     * @draft This method is currently based on RFC draft draft-ietf-acme-profiles. It
+     * may be changed or removed without notice to reflect future changes to the draft.
+     * SemVer rules do not apply here.
+     * @since 3.5.0
+     */
+    public OrderBuilder profile(String profile) {
+        this.profile = Objects.requireNonNull(profile);
+        return this;
+    }
+
+    /**
+     * Notifies the CA that the ordered certificate will replace a previously issued
+     * certificate. The certificate is identified by its ARI unique identifier.
+     * <p>
+     * Optional, only supported if the CA provides renewal information. However, in this
+     * case the client <em>should</em> include this field.
+     *
+     * @param uniqueId
+     *         Certificate's renewal unique identifier.
+     * @return itself
+     * @since 3.2.0
+     */
+    public OrderBuilder replaces(String uniqueId) {
+        this.replaces = Objects.requireNonNull(uniqueId);
+        return this;
+    }
+
+    /**
+     * Notifies the CA that the ordered certificate will replace a previously issued
+     * certificate.
+     * <p>
+     * Optional, only supported if the CA provides renewal information. However, in this
+     * case the client <em>should</em> include this field.
+     *
+     * @param certificate
+     *         Certificate to be replaced
+     * @return itself
+     * @since 3.2.0
+     */
+    public OrderBuilder replaces(X509Certificate certificate) {
+        return replaces(getRenewalUniqueIdentifier(certificate));
+    }
+
+    /**
+     * Notifies the CA that the ordered certificate will replace a previously issued
+     * certificate.
+     * <p>
+     * Optional, only supported if the CA provides renewal information. However, in this
+     * case the client <em>should</em> include this field.
+     *
+     * @param certificate
+     *         Certificate to be replaced
+     * @return itself
+     * @since 3.2.0
+     */
+    public OrderBuilder replaces(Certificate certificate) {
+        return replaces(certificate.getCertificate());
+    }
+
+    /**
      * Sends a new order to the server, and returns an {@link Order} object.
      *
      * @return {@link Order} that was created
@@ -274,15 +348,38 @@ public class OrderBuilder {
             throw new IllegalArgumentException("At least one identifer is required");
         }
 
-        Session session = login.getSession();
+        var session = login.getSession();
 
         if (autoRenewal && !session.getMetadata().isAutoRenewalEnabled()) {
-            throw new AcmeException("CA does not support short-term automatic renewals");
+            throw new AcmeNotSupportedException("auto-renewal");
+        }
+
+        if (autoRenewalGet && !session.getMetadata().isAutoRenewalGetAllowed()) {
+            throw new AcmeNotSupportedException("auto-renewal-get");
+        }
+
+        if (replaces != null && session.resourceUrlOptional(Resource.RENEWAL_INFO).isEmpty()) {
+            throw new AcmeNotSupportedException("renewal-information");
+        }
+
+        if (profile != null && !session.getMetadata().isProfileAllowed()) {
+            throw new AcmeNotSupportedException("profile");
+        }
+
+        if (profile != null && !session.getMetadata().isProfileAllowed(profile)) {
+            throw new AcmeNotSupportedException("profile: " + profile);
+        }
+
+        var hasAncestorDomain = identifierSet.stream()
+                .filter(id -> Identifier.TYPE_DNS.equals(id.getType()))
+                .anyMatch(id -> id.toMap().containsKey(Identifier.KEY_ANCESTOR_DOMAIN));
+        if (hasAncestorDomain && !login.getSession().getMetadata().isSubdomainAuthAllowed()) {
+            throw new AcmeNotSupportedException("ancestor-domain");
         }
 
         LOG.debug("create");
-        try (Connection conn = session.connect()) {
-            JSONBuilder claims = new JSONBuilder();
+        try (var conn = session.connect()) {
+            var claims = new JSONBuilder();
             claims.array("identifiers", identifierSet.stream().map(Identifier::toMap).collect(toList()));
 
             if (notBefore != null) {
@@ -293,7 +390,7 @@ public class OrderBuilder {
             }
 
             if (autoRenewal) {
-                JSONBuilder arClaims = claims.object("auto-renewal");
+                var arClaims = claims.object("auto-renewal");
                 if (autoRenewalStart != null) {
                     arClaims.put("start-date", autoRenewalStart);
                 }
@@ -311,14 +408,17 @@ public class OrderBuilder {
                 }
             }
 
-            conn.sendSignedRequest(session.resourceUrl(Resource.NEW_ORDER), claims, login);
-
-            URL orderLocation = conn.getLocation();
-            if (orderLocation == null) {
-                throw new AcmeProtocolException("Server did not provide an order location");
+            if (replaces != null) {
+                claims.put("replaces", replaces);
             }
 
-            Order order = new Order(login, orderLocation);
+            if (profile != null) {
+                claims.put("profile", profile);
+            }
+
+            conn.sendSignedRequest(session.resourceUrl(Resource.NEW_ORDER), claims, login);
+
+            var order = new Order(login, conn.getLocation());
             order.setJSON(conn.readJsonResponse());
             return order;
         }

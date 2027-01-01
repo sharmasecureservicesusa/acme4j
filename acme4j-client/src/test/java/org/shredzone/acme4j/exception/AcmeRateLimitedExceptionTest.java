@@ -13,20 +13,16 @@
  */
 package org.shredzone.acme4j.exception;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.shredzone.acme4j.toolbox.TestUtils.createProblem;
 import static org.shredzone.acme4j.toolbox.TestUtils.url;
 
 import java.net.URI;
-import java.net.URL;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
-import java.util.Collection;
 
-import org.junit.Test;
-import org.shredzone.acme4j.Problem;
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link AcmeRateLimitedException}.
@@ -38,22 +34,21 @@ public class AcmeRateLimitedExceptionTest {
      */
     @Test
     public void testAcmeRateLimitedException() {
-        URI type = URI.create("urn:ietf:params:acme:error:rateLimited");
-        String detail = "Too many requests per minute";
-        Instant retryAfter = Instant.now().plus(Duration.ofMinutes(1));
-        Collection<URL> documents = Arrays.asList(
+        var type = URI.create("urn:ietf:params:acme:error:rateLimited");
+        var detail = "Too many requests per minute";
+        var retryAfter = Instant.now().plus(Duration.ofMinutes(1));
+        var documents = Arrays.asList(
                         url("http://example.com/doc1.html"),
                         url("http://example.com/doc2.html"));
 
-        Problem problem = createProblem(type, detail, null);
+        var problem = createProblem(type, detail, null);
 
-        AcmeRateLimitedException ex
-                = new AcmeRateLimitedException(problem, retryAfter, documents);
+        var ex = new AcmeRateLimitedException(problem, retryAfter, documents);
 
-        assertThat(ex.getType(), is(type));
-        assertThat(ex.getMessage(), is(detail));
-        assertThat(ex.getRetryAfter(), is(retryAfter));
-        assertThat(ex.getDocuments(), containsInAnyOrder(documents.toArray()));
+        assertThat(ex.getType()).isEqualTo(type);
+        assertThat(ex.getMessage()).isEqualTo(detail);
+        assertThat(ex.getRetryAfter().orElseThrow()).isEqualTo(retryAfter);
+        assertThat(ex.getDocuments()).containsAll(documents);
     }
 
     /**
@@ -61,18 +56,17 @@ public class AcmeRateLimitedExceptionTest {
      */
     @Test
     public void testNullAcmeRateLimitedException() {
-        URI type = URI.create("urn:ietf:params:acme:error:rateLimited");
-        String detail = "Too many requests per minute";
+        var type = URI.create("urn:ietf:params:acme:error:rateLimited");
+        var detail = "Too many requests per minute";
 
-        Problem problem = createProblem(type, detail, null);
+        var problem = createProblem(type, detail, null);
 
-        AcmeRateLimitedException ex
-                = new AcmeRateLimitedException(problem, null, null);
+        var ex = new AcmeRateLimitedException(problem, null, null);
 
-        assertThat(ex.getType(), is(type));
-        assertThat(ex.getMessage(), is(detail));
-        assertThat(ex.getRetryAfter(), nullValue());
-        assertThat(ex.getDocuments(), nullValue());
+        assertThat(ex.getType()).isEqualTo(type);
+        assertThat(ex.getMessage()).isEqualTo(detail);
+        assertThat(ex.getRetryAfter()).isEmpty();
+        assertThat(ex.getDocuments()).isEmpty();
     }
 
 }

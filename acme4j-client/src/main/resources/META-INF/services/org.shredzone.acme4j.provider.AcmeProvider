@@ -1,6 +1,19 @@
 
+# Actalis: https://www.actalis.com/
+org.shredzone.acme4j.provider.actalis.ActalisAcmeProvider
+
+# Google Trust Services: https://pki.goog/
+org.shredzone.acme4j.provider.google.GoogleAcmeProvider
+
 # Let's Encrypt: https://letsencrypt.org
 org.shredzone.acme4j.provider.letsencrypt.LetsEncryptAcmeProvider
 
 # Pebble (ACME Test Server): https://github.com/letsencrypt/pebble
 org.shredzone.acme4j.provider.pebble.PebbleAcmeProvider
+
+# SSL.com: https://ssl.com
+org.shredzone.acme4j.provider.sslcom.SslComAcmeProvider
+
+# ZeroSSL: https://zerossl.com
+org.shredzone.acme4j.provider.zerossl.ZeroSSLAcmeProvider
+

@@ -13,16 +13,17 @@
  */
 package org.shredzone.acme4j;
 
-import static java.util.stream.Collectors.toList;
+import static java.util.stream.Collectors.toUnmodifiableList;
 
+import java.io.Serial;
 import java.net.URL;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 
-import edu.umd.cs.findbugs.annotations.Nullable;
 import org.shredzone.acme4j.challenge.Challenge;
-import org.shredzone.acme4j.connector.Connection;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 import org.shredzone.acme4j.toolbox.AcmeUtils;
@@ -34,7 +35,8 @@ import org.slf4j.LoggerFactory;
 /**
  * Represents an authorization request at the ACME server.
  */
-public class Authorization extends AcmeJsonResource {
+public class Authorization extends AcmeJsonResource implements PollableResource {
+    @Serial
     private static final long serialVersionUID = -3116928998379417741L;
     private static final Logger LOG = LoggerFactory.getLogger(Authorization.class);
 
@@ -62,6 +64,7 @@ public class Authorization extends AcmeJsonResource {
      * {@link Status#INVALID}, {@link Status#DEACTIVATED}, {@link Status#EXPIRED},
      * {@link Status#REVOKED}.
      */
+    @Override
     public Status getStatus() {
         return getJSON().get("status").asStatus();
     }
@@ -69,12 +72,10 @@ public class Authorization extends AcmeJsonResource {
     /**
      * Gets the expiry date of the authorization, if set by the server.
      */
-    @Nullable
-    public Instant getExpires() {
+    public Optional<Instant> getExpires() {
         return getJSON().get("expires")
                     .map(Value::asString)
-                    .map(AcmeUtils::parseTimestamp)
-                    .orElse(null);
+                    .map(AcmeUtils::parseTimestamp);
     }
 
     /**
@@ -88,17 +89,29 @@ public class Authorization extends AcmeJsonResource {
     }
 
     /**
+     * Returns {@code true} if certificates for subdomains can be issued according to
+     * RFC9444.
+     *
+     * @since 3.3.0
+     */
+    public boolean isSubdomainAuthAllowed() {
+        return getJSON().get("subdomainAuthAllowed")
+                .map(Value::asBoolean)
+                .orElse(false);
+    }
+
+    /**
      * Gets a list of all challenges offered by the server, in no specific order.
      */
     public List<Challenge> getChallenges() {
-        Login login = getLogin();
+        var login = getLogin();
 
-        return Collections.unmodifiableList(getJSON().get("challenges")
-                    .asArray()
-                    .stream()
-                    .map(Value::asObject)
-                    .map(login::createChallenge)
-                    .collect(toList()));
+        return getJSON().get("challenges")
+                .asArray()
+                .stream()
+                .map(Value::asObject)
+                .map(login::createChallenge)
+                .collect(toUnmodifiableList());
     }
 
     /**
@@ -110,17 +123,18 @@ public class Authorization extends AcmeJsonResource {
      *
      * @param type
      *            Challenge name (e.g. "http-01")
-     * @return {@link Challenge} matching that name, or {@code null} if there is no such
+     * @return {@link Challenge} matching that name, or empty if there is no such
      *         challenge, or if the challenge alone is not sufficient for authorization.
      * @throws ClassCastException
      *             if the type does not match the expected Challenge class type
      */
-    @Nullable
-    public <T extends Challenge> T findChallenge(final String type) {
-        return (T) getChallenges().stream()
+    @SuppressWarnings("unchecked")
+    public <T extends Challenge> Optional<T> findChallenge(final String type) {
+        return (Optional<T>) getChallenges().stream()
                 .filter(ch -> type.equals(ch.getType()))
-                .reduce((a, b) -> {throw new AcmeProtocolException("Found more than one challenge of type " + type);})
-                .orElse(null);
+                .reduce((a, b) -> {
+                    throw new AcmeProtocolException("Found more than one challenge of type " + type);
+                });
     }
 
     /**
@@ -129,17 +143,35 @@ public class Authorization extends AcmeJsonResource {
      *
      * @param type
      *         Challenge type (e.g. "Http01Challenge.class")
-     * @return {@link Challenge} of that type, or {@code null} if there is no such
+     * @return {@link Challenge} of that type, or empty if there is no such
      * challenge, or if the challenge alone is not sufficient for authorization.
      * @since 2.8
      */
-    @Nullable
-    public <T extends Challenge> T findChallenge(Class<T> type) {
+    public <T extends Challenge> Optional<T> findChallenge(Class<T> type) {
         return getChallenges().stream()
                 .filter(type::isInstance)
                 .map(type::cast)
-                .reduce((a, b) -> {throw new AcmeProtocolException("Found more than one challenge of type " + type.getName());})
-                .orElse(null);
+                .reduce((a, b) -> {
+                    throw new AcmeProtocolException("Found more than one challenge of type " + type.getName());
+                });
+    }
+
+    /**
+     * Waits until the authorization is completed.
+     * <p>
+     * It is completed if it reaches either {@link Status#VALID} or
+     * {@link Status#INVALID}.
+     * <p>
+     * This method is synchronous and blocks the current thread.
+     *
+     * @param timeout
+     *         Timeout until a terminal status must have been reached
+     * @return Status that was reached
+     * @since 3.4.0
+     */
+    public Status waitForCompletion(Duration timeout)
+            throws AcmeException, InterruptedException {
+        return waitForStatus(EnumSet.of(Status.VALID, Status.INVALID), timeout);
     }
 
     /**
@@ -147,8 +179,8 @@ public class Authorization extends AcmeJsonResource {
      */
     public void deactivate() throws AcmeException {
         LOG.debug("deactivate");
-        try (Connection conn = getSession().connect()) {
-            JSONBuilder claims = new JSONBuilder();
+        try (var conn = getSession().connect()) {
+            var claims = new JSONBuilder();
             claims.put("status", "deactivated");
 
             conn.sendSignedRequest(getLocation(), claims, getLogin());

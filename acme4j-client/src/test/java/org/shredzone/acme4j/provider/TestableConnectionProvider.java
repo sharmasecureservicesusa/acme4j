@@ -16,8 +16,12 @@ package org.shredzone.acme4j.provider;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URL;
+import java.net.http.HttpClient;
+import java.security.KeyPair;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
 
 import org.shredzone.acme4j.Login;
@@ -25,6 +29,7 @@ import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.challenge.Challenge;
 import org.shredzone.acme4j.connector.Connection;
 import org.shredzone.acme4j.connector.DummyConnection;
+import org.shredzone.acme4j.connector.NetworkSettings;
 import org.shredzone.acme4j.connector.Resource;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
@@ -32,12 +37,13 @@ import org.shredzone.acme4j.toolbox.TestUtils;
 
 /**
  * Test implementation of {@link AcmeProvider}. It also implements a dummy implementation
- * of {@link Connection} that is always returned on {@link #connect(URI)}.
+ * of {@link Connection} that is always returned on {@link #connect(URI, NetworkSettings)}.
  */
 public class TestableConnectionProvider extends DummyConnection implements AcmeProvider {
     private final Map<String, BiFunction<Login, JSON, Challenge>> creatorMap = new HashMap<>();
     private final Map<String, Challenge> createdMap = new HashMap<>();
     private final JSONBuilder directory = new JSONBuilder();
+    private final KeyPair keyPair = TestUtils.createKeyPair();
     private JSONBuilder metadata = null;
 
     /**
@@ -104,8 +110,17 @@ public class TestableConnectionProvider extends DummyConnection implements AcmeP
      * Creates a {@link Login} that uses this {@link AcmeProvider}.
      */
     public Login createLogin() throws IOException {
-        Session session = createSession();
-        return session.login(new URL(TestUtils.ACCOUNT_URL), TestUtils.createKeyPair());
+        var session = createSession();
+        return session.login(URI.create(TestUtils.ACCOUNT_URL).toURL(), keyPair);
+    }
+
+    public KeyPair getAccountKeyPair() {
+        return keyPair;
+    }
+
+    @Override
+    public Optional<Instant> getRetryAfter() {
+        return Optional.empty();
     }
 
     @Override
@@ -119,7 +134,7 @@ public class TestableConnectionProvider extends DummyConnection implements AcmeP
     }
 
     @Override
-    public Connection connect(URI serverUri) {
+    public Connection connect(URI serverUri, NetworkSettings networkSettings, HttpClient httpClient) {
         return this;
     }
 
@@ -139,7 +154,7 @@ public class TestableConnectionProvider extends DummyConnection implements AcmeP
 
         Challenge created;
 
-        String type = data.get("type").asString();
+        var type = data.get("type").asString();
         if (creatorMap.containsKey(type)) {
             created = creatorMap.get(type).apply(login, data);
         } else {

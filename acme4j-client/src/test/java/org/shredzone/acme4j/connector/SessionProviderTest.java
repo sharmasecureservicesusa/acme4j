@@ -13,14 +13,15 @@
  */
 package org.shredzone.acme4j.connector;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import java.net.URI;
 import java.net.URL;
+import java.net.http.HttpClient;
 import java.util.ServiceLoader;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.challenge.Challenge;
@@ -38,9 +39,11 @@ public class SessionProviderTest {
      * There are no testing providers accepting {@code acme://example.org}. Test that
      * connecting to this URI will result in an {@link IllegalArgumentException}.
      */
-    @Test(expected = IllegalArgumentException.class)
-    public void testNone() throws Exception {
-        new Session(new URI("acme://example.org")).provider();
+    @Test
+    public void testNone() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Session(new URI("acme://example.org")).provider())
+                .withMessage("No ACME provider found for acme://example.org");
     }
 
     /**
@@ -49,23 +52,26 @@ public class SessionProviderTest {
      */
     @Test
     public void testConnectURI() throws Exception {
-        Session session = new Session(new URI("acme://example.com"));
+        var session = new Session(new URI("acme://example.com"));
 
-        AcmeProvider provider = session.provider();
-        assertThat(provider, is(instanceOf(Provider1.class)));
+        var provider = session.provider();
+        assertThat(provider).isInstanceOf(Provider1.class);
 
-        AcmeProvider provider2 = session.provider();
-        assertThat(provider2, is(instanceOf(Provider1.class)));
-        assertThat(provider2, is(sameInstance(provider)));
+        var provider2 = session.provider();
+        assertThat(provider2).isInstanceOf(Provider1.class);
+        assertThat(provider2).isSameAs(provider);
     }
 
     /**
      * There are two testing providers accepting {@code acme://example.net}. Test that
      * connecting to this URI will result in an {@link IllegalArgumentException}.
      */
-    @Test(expected = IllegalArgumentException.class)
-    public void testDuplicate() throws Exception {
-        new Session(new URI("acme://example.net")).provider();
+    @Test
+    public void testDuplicate() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Session(new URI("acme://example.net")).provider())
+                .withMessage("Both ACME providers Provider1 and Provider2 accept" +
+                        " acme://example.net. Please check your classpath.");
     }
 
     public static class Provider1 implements AcmeProvider {
@@ -77,7 +83,7 @@ public class SessionProviderTest {
         }
 
         @Override
-        public Connection connect(URI serverUri) {
+        public Connection connect(URI serverUri, NetworkSettings networkSettings, HttpClient httpClient) {
             throw new UnsupportedOperationException();
         }
 
@@ -105,7 +111,7 @@ public class SessionProviderTest {
         }
 
         @Override
-        public Connection connect(URI serverUri) {
+        public Connection connect(URI serverUri, NetworkSettings networkSettings, HttpClient httpClient) {
             throw new UnsupportedOperationException();
         }
 

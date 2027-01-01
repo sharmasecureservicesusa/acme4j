@@ -13,8 +13,7 @@
  */
 package org.shredzone.acme4j.it.pebble;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
 import java.net.URL;
@@ -22,7 +21,7 @@ import java.security.KeyPair;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.junit.After;
+import org.junit.jupiter.api.AfterEach;
 import org.shredzone.acme4j.Authorization;
 import org.shredzone.acme4j.Order;
 import org.shredzone.acme4j.exception.AcmeException;
@@ -51,9 +50,9 @@ public abstract class PebbleITBase {
 
     private final List<CleanupCallback> cleanup = new ArrayList<>();
 
-    @After
+    @AfterEach
     public void performCleanup() throws Exception {
-        for (CleanupCallback callback : cleanup) {
+        for (var callback : cleanup) {
             callback.cleanup();
         }
         cleanup.clear();
@@ -97,11 +96,11 @@ public abstract class PebbleITBase {
      *            {@link URL} to assert
      */
     protected void assertIsPebbleUrl(URL url) {
-        assertThat(url, not(nullValue()));
-        assertThat(url.getProtocol(), is("https"));
-        assertThat(url.getHost(), is(pebbleHost));
-        assertThat(url.getPort(), is(pebblePort));
-        assertThat(url.getPath(), not(emptyOrNullString()));
+        assertThat(url).isNotNull();
+        assertThat(url.getProtocol()).isEqualTo("https");
+        assertThat(url.getHost()).isEqualTo(pebbleHost);
+        assertThat(url.getPort()).isEqualTo(pebblePort);
+        assertThat(url.getPath()).isNotEmpty();
     }
 
     /**
@@ -112,7 +111,7 @@ public abstract class PebbleITBase {
      */
     protected void updateAuth(Authorization auth) {
         try {
-            auth.update();
+            auth.fetch();
         } catch (AcmeException ex) {
             throw new AcmeLazyLoadingException(auth, ex);
         }
@@ -126,7 +125,7 @@ public abstract class PebbleITBase {
      */
     protected void updateOrder(Order order) {
         try {
-            order.update();
+            order.fetch();
         } catch (AcmeException ex) {
             throw new AcmeLazyLoadingException(order, ex);
         }

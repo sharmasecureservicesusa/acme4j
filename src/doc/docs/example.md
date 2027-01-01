@@ -8,21 +8,44 @@ This chapter contains a copy of the class file, along with explanations about wh
 
 - The `ClientTest` is meant to be a simple example and proof of concept. It is not meant for production use as it is.
 
-- The exception handling is very simple. If an exception occurs during the process, the example will fail altogether. A real client should handle exceptions like `AcmeUserActionRequiredException`, `AcmeRateLimitedException`, and `AcmeRetryAfterException` properly, by showing the required user action, or delaying the registration process until the rate limitation has been lifted or the retry time has been reached.
+- The exception handling is very simple. If an exception occurs during the process, the example will fail altogether. A real client should handle exceptions like `AcmeUserActionRequiredException` and `AcmeRateLimitedException` properly, by showing the required user action, or delaying the registration process until the rate limitation has been lifted, or the retry time has been reached.
 
-- At some places the example polls the server state by `while` loops and `Thread.sleep()`. This is sufficient for simple cases, but a more complex client should use timers instead. The client should also make use of the fact that authorizations can be executed in parallel, shortening the certification time for multiple domains.
+- At some places the example synchronously polls the server state. This is sufficient for simple cases, but a more complex client should use timers instead. The client should also make use of the fact that authorizations can be executed in parallel, shortening the certification time for multiple domains.
 
-- I recommend to read at least the chapters about [usage](usage/index.md) and [challenges](challenge/index.md), to learn more about how _acme4j_ and the ACME protocol works.
+- I recommend reading at least the chapters about [usage](usage/index.md) and [challenges](challenge/index.md), to learn more about how _acme4j_ and the ACME protocol works.
+
+- To make the example easier to understand, I will use the specific datatypes instead of the `var` keyword.
+
+## Configuration
+
+**The example won't run as-is.** You first need to set some constants according to the CA you intend to connect to. All constants can be found at the top of the class.
+
+There is one constant that you **must** change in order to make the example work at all:
+
+* `CA_URI`: Set this constant to the connection URI of the CA you intend to use, see the [Connecting](usage/connecting.md) chapter. (The default value is just an example placeholder and won't work.)
+
+Depending on the requirements of your CA, you might also need to set these constants:
+
+* `ACCOUNT_EMAIL`: This is the email address that is connected to your account. The default is `null`, meaning that no email address is set. Some CAs accept that, but otherwise you can set your email address here.
+* `EAB_KID`, `EAB_HMAC`: If your CA requires External Account Binding (EAB), it will provide you with a KID and a HMAC pair that is connected to your account. In this case, you must provide both values in the corresponding constants (be careful not to mix them up). Otherwise, both constants must be set to `null`, which is the default and disables EAB.
+
+The other constants should work with their default values, but can still be changed if necessary:
+
+* `ACCOUNT_KEY_SUPPLIER`: A function for generating a new account key pair. The default generates an EC key pair, but you can also use other `KeyPairUtils` methods (or entirely different means) to generate other kind of key pairs.
+* `DOMAIN_KEY_SUPPLIER`: A function for generating a new domain key pair. The default generates an RSA key pair, but you can also use other `KeyPairUtils` methods (or entirely different means) to generate other kind of key pairs.
+* `USER_KEY_FILE`: File name where the generated account key is stored. Default is `user.key`.
+* `DOMAIN_KEY_FILE`: File name where the generated domain key is stored. Default is `domain.key`.
+* `DOMAIN_CHAIN_FILE`: File name where the ordered domain certificate chain is stored. Default is `domain-chain.crt`.
+* `CHALLENGE_TYPE`: The challenge type you want to perform for domain validation. The default is `ChallengeType.HTTP` for [http-01](challenge/http-01.md) validation, but you can also use `ChallengeType.DNS` to perform a [dns-01](challenge/dns-01.md) validation. The example does not support other kind of challenges.
+* `TIMEOUT`: Maximum time until an expected resource status must be reached. Default is 60 seconds. If you get frequent timeouts with your CA, increase the timeout.
 
 ## Running the Example
 
-You can run the `ClientTest` class in your IDE, giving the domain names to be registered as parameters. When changing into the `acme4j-example` directory, the test client can also be invoked via maven in a command line:
+After configuration, you can run the `ClientTest` class in your IDE, giving the domain names to be registered as parameters. When changing into the `acme4j-example` directory, the test client can also be invoked via maven in a command line:
 
 ```sh
 mvn exec:java -Dexec.args="example.com example.org"
 ```
-
-It is safe to run the example in the default configuration. The domains will be registered with the _Let's Encrypt staging server_ via HTTP challenges. The generated certificates are test certificates that are not suited for production use, as they will be rejected by all standard browsers.
 
 ## Invocation
 
@@ -50,7 +73,7 @@ public static void main(String... args) {
 ```
 
 !!! note
-    As the example makes use of the `acme4j-utils` module for generating key pairs and the CSR, the `BouncyCastleProvider` needs to be added as security provider.
+    The example requires the `BouncyCastleProvider` to be added as security provider.
 
 ## The Main Workflow
 
@@ -58,13 +81,12 @@ The `fetchCertificate()` method contains the main workflow. It expects a collect
 
 ```java
 public void fetchCertificate(Collection<String> domains)
-        throws IOException, AcmeException {
+        throws IOException, AcmeException, InterruptedException {
     // Load the user key file. If there is no key file, create a new one.
     KeyPair userKeyPair = loadOrCreateUserKeyPair();
 
-    // Create a session for Let's Encrypt.
-    // Use "acme://letsencrypt.org" for production server
-    Session session = new Session("acme://letsencrypt.org/staging");
+    // Create a session.
+    Session session = new Session(CA_URI);
 
     // Get the Account.
     // If there is no account yet, create a new one.
@@ -82,39 +104,19 @@ public void fetchCertificate(Collection<String> domains)
         authorize(auth);
     }
 
-    // Generate a CSR for all of the domains,
-    // and sign it with the domain key pair.
-    CSRBuilder csrb = new CSRBuilder();
-    csrb.addDomains(domains);
-    csrb.sign(domainKeyPair);
-
-    // Write the CSR to a file, for later use.
-    try (Writer out = new FileWriter(DOMAIN_CSR_FILE)) {
-        csrb.write(out);
-    }
+    // Wait for the order to become READY
+    order.waitUntilReady(TIMEOUT);
 
     // Order the certificate
-    order.execute(csrb.getEncoded());
+    order.execute(domainKeyPair);
 
     // Wait for the order to complete
-    try {
-        int attempts = 10;
-        while (order.getStatus() != Status.VALID && attempts-- > 0) {
-            // Did the order fail?
-            if (order.getStatus() == Status.INVALID) {
-                LOG.error("Order has failed, reason: {}", order.getError());
-                throw new AcmeException("Order failed... Giving up.");
-            }
-
-            // Wait for a few seconds
-            Thread.sleep(3000L);
-
-            // Then update the status
-            order.update();
-        }
-    } catch (InterruptedException ex) {
-        LOG.error("interrupted", ex);
-        Thread.currentThread().interrupt();
+    Status status = order.waitForCompletion(TIMEOUT);
+    if (status != Status.VALID) {
+        LOG.error("Order has failed, reason: {}", order.getError()
+                .map(Problem::toString)
+                .orElse("unknown"));
+        throw new AcmeException("Order failed... Giving up.");
     }
 
     // Get the certificate
@@ -138,8 +140,6 @@ When this method returned successfully, you will find the domain key pair in a f
 
 If no account was registered with the CA yet, there will also be a new file called `user.key`, which is your account key pair.
 
-The `domain.csr` file contains the CSR that was used for the cerficiate order. It is just written for example purposes, and will not be needed later again. When the certificate is going to be renewed, a new CSR will be generated.
-
 ## Creating Key Pairs
 
 There are two sets of key pairs. One is required for creating and accessing your account, the other is required for encrypting the traffic on your domain(s). Even though it is technically possible to use a common key pair for everything, you are strongly encouraged to use separate key pairs for your account and for each of your certificates.
@@ -147,7 +147,7 @@ There are two sets of key pairs. One is required for creating and accessing your
 A first helper method looks for a file that is called `user.key`. It will contain the key pair that is required for accessing your account. If there is no such key pair, a new one is generated.
 
 !!! important
-    Backup this key pair in a safe place, as you will be locked out from your account if you should ever lose it! There is no way to recover a lost key pair, or regain access to your account when the key is lost.
+    Backup this key pair in a safe place, as you will be locked out from your account if you should ever lose it! There may be no way to recover a lost key pair or regain access to your account if the key is lost.
 
 ```java
 private KeyPair loadOrCreateUserKeyPair() throws IOException {
@@ -159,7 +159,7 @@ private KeyPair loadOrCreateUserKeyPair() throws IOException {
 
     } else {
         // If there is none, create a new key pair and save it
-        KeyPair userKeyPair = KeyPairUtils.createKeyPair(KEY_SIZE);
+        KeyPair userKeyPair = ACCOUNT_KEY_SUPPLIER.get();
         try (FileWriter fw = new FileWriter(USER_KEY_FILE)) {
             KeyPairUtils.writeKeyPair(userKeyPair, fw);
         }
@@ -177,7 +177,7 @@ private KeyPair loadOrCreateDomainKeyPair() throws IOException {
             return KeyPairUtils.readKeyPair(fr);
         }
     } else {
-        KeyPair domainKeyPair = KeyPairUtils.createKeyPair(KEY_SIZE);
+        KeyPair domainKeyPair = DOMAIN_KEY_SUPPLIER.get();
         try (FileWriter fw = new FileWriter(DOMAIN_KEY_FILE)) {
             KeyPairUtils.writeKeyPair(domainKeyPair, fw);
         }
@@ -186,26 +186,37 @@ private KeyPair loadOrCreateDomainKeyPair() throws IOException {
 }
 ```
 
-Both the user and domain key pairs are of the same type and strength in this example. This is not required though. You can mix RSA and EC keys of different strengths.
-
 ## Registering an Account
 
-If you does not have an account set up already, you need to create one first. The following method will show a link to the terms of service and ask you to accept it. After that, the `AccountBuilder` will create an account using the given account `KeyPair`.
+If you do not have an account set up already, you need to create one first. The following method will show a link to the terms of service and ask you to accept it.
+
+After that, the `AccountBuilder` will create an account using the given account `KeyPair`. It will set an email address if provided. If the CA performs External Account Binding and a KID and HMAC is provided, it is forwarded to the CA.
 
 If your `KeyPair` has already been registered with the CA, no new account will be created, but your existing account will be used.
 
 ```java
 private Account findOrRegisterAccount(Session session, KeyPair accountKey) throws AcmeException {
     // Ask the user to accept the TOS, if server provides us with a link.
-    URI tos = session.getMetadata().getTermsOfService();
-    if (tos != null) {
-        acceptAgreement(tos);
+    Optional<URI> tos = session.getMetadata().getTermsOfService();
+    if (tos.isPresent()) {
+        acceptAgreement(tos.get());
     }
 
-    Account account = new AccountBuilder()
+    AccountBuilder accountBuilder = new AccountBuilder()
             .agreeToTermsOfService()
-            .useKeyPair(accountKey)
-            .create(session);
+            .useKeyPair(accountKey);
+
+    // Set your email (if available)
+    if (ACCOUNT_EMAIL != null) {
+        accountBuilder.addEmail(ACCOUNT_EMAIL);
+    }
+
+    // Use the KID and HMAC if the CA uses External Account Binding
+    if (EAB_KID != null && EAB_HMAC != null) {
+        accountBuilder.withKeyIdentifier(EAB_KID, EAB_HMAC);
+    }
+
+    Account account = accountBuilder.create(session);
     LOG.info("Registered a new user, URL: {}", account.getLocation());
 
     return account;
@@ -221,7 +232,7 @@ In order to get a certificate, you need to prove ownership of the domains. In th
 
 ```java
 private void authorize(Authorization auth)
-        throws AcmeException {
+        throws AcmeException, InterruptedException {
     LOG.info("Authorization for domain {}", auth.getIdentifier().getDomain());
 
     // The authorization is already valid.
@@ -256,31 +267,12 @@ private void authorize(Authorization auth)
     challenge.trigger();
 
     // Poll for the challenge to complete.
-    try {
-        int attempts = 10;
-        while (challenge.getStatus() != Status.VALID && attempts-- > 0) {
-            // Did the authorization fail?
-            if (challenge.getStatus() == Status.INVALID) {
-                LOG.error("Challenge has failed, reason: {}", challenge.getError());
-                throw new AcmeException("Challenge failed... Giving up.");
-            }
-
-            // Wait for a few seconds
-            Thread.sleep(3000L);
-
-            // Then update the status
-            challenge.update();
-        }
-    } catch (InterruptedException ex) {
-        LOG.error("interrupted", ex);
-        Thread.currentThread().interrupt();
-    }
-
-    // All reattempts are used up and there is
-    // still no valid authorization?
-    if (challenge.getStatus() != Status.VALID) {
-        throw new AcmeException("Failed to pass the challenge for domain "
-                + auth.getIdentifier().getDomain() + ", ... Giving up.");
+    Status status = challenge.waitForCompletion(TIMEOUT);
+    if (status != Status.VALID) {
+        LOG.error("Challenge has failed, reason: {}", challenge.getError()
+                .map(Problem::toString)
+                .orElse("unknown"));
+        throw new AcmeException("Challenge failed... Giving up.");
     }
 
     LOG.info("Challenge has been completed. Remember to remove the validation resource.");
@@ -299,10 +291,9 @@ When the authorization process is completed, the file is not used any more and c
 ```java
 public Challenge httpChallenge(Authorization auth) throws AcmeException {
     // Find a single http-01 challenge
-    Http01Challenge challenge = auth.findChallenge(Http01Challenge.class);
-    if (challenge == null) {
-        throw new AcmeException("Found no " + Http01Challenge.TYPE + " challenge, don't know what to do...");
-    }
+    Http01Challenge challenge = auth.findChallenge(Http01Challenge.class)
+            .orElseThrow(() -> new AcmeException("Found no " + Http01Challenge.TYPE
+                    + " challenge, don't know what to do..."));
 
     // Output the challenge, wait for acknowledge...
     LOG.info("Please create a file in your web server's base directory.");
@@ -341,22 +332,21 @@ When the authorization has been completed, the `TXT` record can be safely remove
 ```java
 public Challenge dnsChallenge(Authorization auth) throws AcmeException {
     // Find a single dns-01 challenge
-    Dns01Challenge challenge = auth.findChallenge(Dns01Challenge.TYPE);
-    if (challenge == null) {
-        throw new AcmeException("Found no " + Dns01Challenge.TYPE + " challenge, don't know what to do...");
-    }
+    Dns01Challenge challenge = auth.findChallenge(Dns01Challenge.TYPE)
+                .map(Dns01Challenge.class::cast)
+                .orElseThrow(() -> new AcmeException("Found no " + Dns01Challenge.TYPE
+                        + " challenge, don't know what to do..."));
 
     // Output the challenge, wait for acknowledge...
     LOG.info("Please create a TXT record:");
-    LOG.info("_acme-challenge.{}. IN TXT {}",
-            auth.getIdentifier().getDomain(), challenge.getDigest());
+    LOG.info("{} IN TXT {}",
+            challenge.getRRName(auth.getIdentifier()), challenge.getDigest());
     LOG.info("If you're ready, dismiss the dialog...");
 
     StringBuilder message = new StringBuilder();
     message.append("Please create a TXT record:\n\n");
-    message.append("_acme-challenge.")
-            .append(auth.getIdentifier().getDomain())
-            .append(". IN TXT ")
+    message.append(challenge.getRRName(auth.getIdentifier()))
+            .append(" IN TXT ")
             .append(challenge.getDigest());
     acceptChallenge(message.toString());
 
@@ -368,7 +358,20 @@ public Challenge dnsChallenge(Authorization auth) throws AcmeException {
     Make sure that the `TXT` record is actually available before confirming the dialog. The CA may verify the challenge immediately after it was triggered. The challenge will then fail if your DNS server was not ready yet. Depending on your hosting provider, a DNS update may take several minutes until completed.
 
 !!! note
-    For security reasons, the DNS challenge is mandatory for creating wildcard certificates.
+    For security reasons, the DNS challenge is mandatory for creating wildcard certificates. This is a restriction of the CA, and not imposed by _acme4j_.
+
+## Checking the Status
+
+The ACME protocol does not specify the sending of events. For this reason, resource status changes must be actively polled by the client.
+
+_acme4j_ offers very simple polling methods called `waitForStatus()`, `waitUntilReady()`, and `waitForCompletion()`. These methods check the status in a synchronous busy loop. It updates the local copy of the resource using the `fetch()` method, and then checks if the status is either `VALID` or `INVALID` (or `READY` on `waitUntilReady()`). If none of these states have been reached, it just sleeps for a certain amount of time, and then rechecks the resource status.
+
+Some CAs respond with a `Retry-After` HTTP header, which provides a recommendation when to check for a status change again. If this header is present, the `fetch()` method will return the given instant. If this header is not present, we will just wait a reasonable amount of time before checking again.
+
+An enterprise level implementation would do an asynchronous polling instead, by storing the recheck time in a database or a queue with scheduled delivery.
+
+!!! note
+    Some CAs might provide a `Retry-After` even if the resource has reached a terminal state. For this reason, always check the status _before_ waiting for the recommended time, and leave the loop if a terminal status has been reached.
 
 ## User Interaction
 
@@ -385,7 +388,7 @@ public void acceptChallenge(String message) throws AcmeException {
     }
 }
 
-public void completeChallenge(String message) throws AcmeException {
+public void completeChallenge(String message) {
     JOptionPane.showMessageDialog(null,
             message,
             "Complete Challenge",
@@ -401,28 +404,4 @@ public void acceptAgreement(URI agreement) throws AcmeException {
         throw new AcmeException("User did not accept Terms of Service");
     }
 }
-```
-
-## Constants
-
-These are the default values of the constants used in this example. Feel free to change them as necessary.
-
-```java
-// File name of the User Key Pair
-private static final File USER_KEY_FILE = new File("user.key");
-
-// File name of the Domain Key Pair
-private static final File DOMAIN_KEY_FILE = new File("domain.key");
-
-// File name of the CSR
-private static final File DOMAIN_CSR_FILE = new File("domain.csr");
-
-// File name of the signed certificate
-private static final File DOMAIN_CHAIN_FILE = new File("domain-chain.crt");
-
-//Challenge type to be used
-private static final ChallengeType CHALLENGE_TYPE = ChallengeType.HTTP;
-
-// RSA key size of generated key pairs
-private static final int KEY_SIZE = 2048;
 ```

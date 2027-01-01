@@ -13,15 +13,14 @@
  */
 package org.shredzone.acme4j.provider;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.shredzone.acme4j.toolbox.TestUtils.DEFAULT_NETWORK_SETTINGS;
 
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.URL;
+import java.net.http.HttpClient;
 
-import org.junit.Test;
-import org.shredzone.acme4j.connector.Connection;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.connector.DefaultConnection;
 
 /**
@@ -34,11 +33,11 @@ public class GenericAcmeProviderTest {
      */
     @Test
     public void testAccepts() throws URISyntaxException {
-        GenericAcmeProvider provider = new GenericAcmeProvider();
+        var provider = new GenericAcmeProvider();
 
-        assertThat(provider.accepts(new URI("http://example.com/acme")), is(true));
-        assertThat(provider.accepts(new URI("https://example.com/acme")), is(true));
-        assertThat(provider.accepts(new URI("acme://example.com")), is(false));
+        assertThat(provider.accepts(new URI("http://example.com/acme"))).isTrue();
+        assertThat(provider.accepts(new URI("https://example.com/acme"))).isTrue();
+        assertThat(provider.accepts(new URI("acme://example.com"))).isFalse();
     }
 
     /**
@@ -46,15 +45,16 @@ public class GenericAcmeProviderTest {
      */
     @Test
     public void testResolve() throws URISyntaxException {
-        URI serverUri = new URI("http://example.com/acme");
+        var serverUri = new URI("http://example.com/acme?foo=abc&bar=123");
 
-        GenericAcmeProvider provider = new GenericAcmeProvider();
+        var provider = new GenericAcmeProvider();
 
-        URL resolvedUrl = provider.resolve(serverUri);
-        assertThat(resolvedUrl.toString(), is(equalTo(serverUri.toString())));
+        var resolvedUrl = provider.resolve(serverUri);
+        assertThat(resolvedUrl.toString()).isEqualTo(serverUri.toString());
 
-        Connection connection = provider.connect(serverUri);
-        assertThat(connection, is(instanceOf(DefaultConnection.class)));
+        var httpClient = HttpClient.newBuilder().build();
+        var connection = provider.connect(serverUri, DEFAULT_NETWORK_SETTINGS, httpClient);
+        assertThat(connection).isInstanceOf(DefaultConnection.class);
     }
 
 }

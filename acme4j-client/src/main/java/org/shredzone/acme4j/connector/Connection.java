@@ -13,10 +13,10 @@
  */
 package org.shredzone.acme4j.connector;
 
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.Collection;
 import java.util.List;
@@ -26,13 +26,15 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.exception.AcmeException;
-import org.shredzone.acme4j.exception.AcmeProtocolException;
-import org.shredzone.acme4j.exception.AcmeRetryAfterException;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
 
 /**
  * Connects to the ACME server and offers different methods for invoking the API.
+ * <p>
+ * The actual way of communicating with the ACME server is intentionally left open.
+ * Implementations could use other means than HTTP, or could mock the communication for
+ * unit testing.
  */
 public interface Connection extends AutoCloseable {
 
@@ -47,8 +49,8 @@ public interface Connection extends AutoCloseable {
     /**
      * Sends a simple GET request.
      * <p>
-     * If the response code was not {@link HttpURLConnection#HTTP_OK}, an
-     * {@link AcmeException} matching the error is raised.
+     * If the response code was not HTTP status 200, an {@link AcmeException} matching
+     * the error is raised.
      *
      * @param url
      *            {@link URL} to send the request to.
@@ -113,8 +115,7 @@ public interface Connection extends AutoCloseable {
     int sendSignedRequest(URL url, JSONBuilder claims, Login login) throws AcmeException;
 
     /**
-     * Sends a signed POST request. Only requires a {@link Session}. The {@link KeyPair}
-     * is sent in a "jwk" protected header field.
+     * Sends a signed POST request. Only requires a {@link Session}.
      * <p>
      * If the server does not return a 200 class status code, an {@link AcmeException} is
      * raised matching the error.
@@ -125,54 +126,51 @@ public interface Connection extends AutoCloseable {
      *            {@link JSONBuilder} containing claims.
      * @param session
      *            {@link Session} instance to be used for tracking.
-     * @param keypair
-     *            {@link KeyPair} to be used for signing.
+     * @param signer
+     *            {@link RequestSigner} to sign the request with
      * @return HTTP 200 class status that was returned
+     * @since 5.0.0
      */
-    int sendSignedRequest(URL url, JSONBuilder claims, Session session, KeyPair keypair)
+    int sendSignedRequest(URL url, JSONBuilder claims, Session session, RequestSigner signer)
                 throws AcmeException;
 
     /**
-     * Reads a server response as JSON data.
+     * Reads a server response as JSON object.
      *
      * @return The JSON response.
-     * @throws AcmeProtocolException
-     *         if the JSON response was empty.
      */
     JSON readJsonResponse() throws AcmeException;
 
     /**
-     * Reads a certificate and its issuers.
+     * Reads a certificate and its chain of issuers.
      *
      * @return List of X.509 certificate and chain that was read.
      */
     List<X509Certificate> readCertificates() throws AcmeException;
 
     /**
-     * Throws an {@link AcmeRetryAfterException} if the last status was HTTP Accepted and
-     * a Retry-After header was received.
+     * Returns the Retry-After header if present.
      *
-     * @param message
-     *            Message to be sent along with the {@link AcmeRetryAfterException}
+     * @since 3.0.0
      */
-    void handleRetryAfter(String message) throws AcmeException;
+    Optional<Instant> getRetryAfter();
 
     /**
      * Gets the nonce from the nonce header.
      *
-     * @return Base64 encoded nonce, or {@code null} if no nonce header was set
+     * @return Base64 encoded nonce, or empty if no nonce header was set
      */
-    @Nullable
-    String getNonce();
+    Optional<String> getNonce();
 
     /**
      * Gets a location from the {@code Location} header.
      * <p>
      * Relative links are resolved against the last request's URL.
      *
-     * @return Location {@link URL}, or {@code null} if no Location header was set
+     * @return Location {@link URL}
+     * @throws org.shredzone.acme4j.exception.AcmeProtocolException if the location
+     * header is missing
      */
-    @Nullable
     URL getLocation();
 
     /**
@@ -194,12 +192,13 @@ public interface Connection extends AutoCloseable {
     Optional<ZonedDateTime> getExpiration();
 
     /**
-     * Gets one or more relation links from the header. The result is expected to be an URL.
+     * Gets one or more relation links from the header. The result is expected to be a
+     * URL.
      * <p>
      * Relative links are resolved against the last request's URL.
      *
      * @param relation
-     *            Link relation
+     *         Link relation
      * @return Collection of links. Empty if there was no such relation.
      */
     Collection<URL> getLinks(String relation);

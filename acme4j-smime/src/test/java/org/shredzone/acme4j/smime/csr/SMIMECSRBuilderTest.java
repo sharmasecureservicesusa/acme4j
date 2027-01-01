@@ -14,8 +14,8 @@
 package org.shredzone.acme4j.smime.csr;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
+import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -25,15 +25,13 @@ import java.security.KeyPair;
 import java.security.Security;
 import java.util.Arrays;
 
-import javax.mail.internet.AddressException;
-import javax.mail.internet.InternetAddress;
-
-import org.bouncycastle.asn1.ASN1Encodable;
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
+import org.assertj.core.api.AutoCloseableSoftAssertions;
+import org.bouncycastle.asn1.ASN1IA5String;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.DERBitString;
-import org.bouncycastle.asn1.DERIA5String;
-import org.bouncycastle.asn1.pkcs.Attribute;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
-import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.asn1.x509.Extension;
@@ -44,12 +42,8 @@ import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
-import org.hamcrest.BaseMatcher;
-import org.hamcrest.Description;
-import org.hamcrest.Matchers;
-import org.junit.Assert;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.util.KeyPairUtils;
 
 /**
@@ -58,14 +52,12 @@ import org.shredzone.acme4j.util.KeyPairUtils;
 public class SMIMECSRBuilderTest {
 
     private static KeyPair testKey;
-    private static KeyPair testEcKey;
 
-    @BeforeClass
+    @BeforeAll
     public static void setup() {
         Security.addProvider(new BouncyCastleProvider());
 
         testKey = KeyPairUtils.createKeyPair(512);
-        testEcKey = KeyPairUtils.createECKeyPair("secp256r1");
     }
 
     /**
@@ -73,7 +65,7 @@ public class SMIMECSRBuilderTest {
      */
     @Test
     public void testSMIMEGenerate() throws IOException, AddressException {
-        SMIMECSRBuilder builder = new SMIMECSRBuilder();
+        var builder = new SMIMECSRBuilder();
         builder.addEmail(new InternetAddress("Contact <mail@example.com>"));
         builder.addEmail(new InternetAddress("Info <info@example.com>"));
         builder.addEmails(new InternetAddress("Sales Dept <sales@example.com>"),
@@ -89,18 +81,18 @@ public class SMIMECSRBuilderTest {
         builder.setOrganizationalUnit("Testunit");
         builder.setState("ABC");
 
-        assertThat(builder.toString(), is("CN=mail@example.com,C=XX,L=Testville,"
+        assertThat(builder.toString()).isEqualTo("CN=mail@example.com,C=XX,L=Testville,"
                 + "O=Testing Co,OU=Testunit,ST=ABC,"
                 + "EMAIL=mail@example.com,EMAIL=info@example.com,"
                 + "EMAIL=sales@example.com,EMAIL=shop@example.com,"
                 + "EMAIL=support@example.com,EMAIL=help@example.com,"
-                + "TYPE=SIGNING_AND_ENCRYPTION"));
+                + "TYPE=SIGNING_AND_ENCRYPTION");
 
         builder.sign(testKey);
 
-        PKCS10CertificationRequest csr = builder.getCSR();
-        assertThat(csr, is(Matchers.notNullValue()));
-        assertThat(csr.getEncoded(), is(Matchers.equalTo(builder.getEncoded())));
+        var csr = builder.getCSR();
+        assertThat(csr).isNotNull();
+        assertThat(csr.getEncoded()).isEqualTo(builder.getEncoded());
 
         smimeCsrTest(csr);
         keyUsageTest(csr, KeyUsage.digitalSignature | KeyUsage.keyEncipherment);
@@ -112,12 +104,12 @@ public class SMIMECSRBuilderTest {
      */
     @Test
     public void testSMIMEEncryptOnly() throws IOException, AddressException {
-        SMIMECSRBuilder builder = new SMIMECSRBuilder();
+        var builder = new SMIMECSRBuilder();
         builder.addEmail(new InternetAddress("mail@example.com"));
         builder.setKeyUsageType(KeyUsageType.ENCRYPTION_ONLY);
         builder.sign(testKey);
-        PKCS10CertificationRequest csr = builder.getCSR();
-        assertThat(csr, is(Matchers.notNullValue()));
+        var csr = builder.getCSR();
+        assertThat(csr).isNotNull();
         keyUsageTest(csr, KeyUsage.keyEncipherment);
     }
 
@@ -126,12 +118,12 @@ public class SMIMECSRBuilderTest {
      */
     @Test
     public void testSMIMESigningOnly() throws IOException, AddressException {
-        SMIMECSRBuilder builder = new SMIMECSRBuilder();
+        var builder = new SMIMECSRBuilder();
         builder.addEmail(new InternetAddress("mail@example.com"));
         builder.setKeyUsageType(KeyUsageType.SIGNING_ONLY);
         builder.sign(testKey);
-        PKCS10CertificationRequest csr = builder.getCSR();
-        assertThat(csr, is(Matchers.notNullValue()));
+        var csr = builder.getCSR();
+        assertThat(csr).isNotNull();
         keyUsageTest(csr, KeyUsage.digitalSignature);
     }
 
@@ -140,13 +132,65 @@ public class SMIMECSRBuilderTest {
      */
     @Test
     public void testSMIMESigningAndEncryption() throws IOException, AddressException {
-        SMIMECSRBuilder builder = new SMIMECSRBuilder();
+        var builder = new SMIMECSRBuilder();
         builder.addEmail(new InternetAddress("mail@example.com"));
         builder.setKeyUsageType(KeyUsageType.SIGNING_AND_ENCRYPTION);
         builder.sign(testKey);
-        PKCS10CertificationRequest csr = builder.getCSR();
-        assertThat(csr, is(Matchers.notNullValue()));
+        var csr = builder.getCSR();
+        assertThat(csr).isNotNull();
         keyUsageTest(csr, KeyUsage.digitalSignature | KeyUsage.keyEncipherment);
+    }
+
+    /**
+     * Checks that addValue behaves correctly in dependence of the attributes being added.
+     * If a common name is set, it should be handled in the same way when it's added by
+     * using {@link SMIMECSRBuilder#addEmail(InternetAddress)}.
+     */
+    @Test
+    public void testAddAttrValues() throws Exception {
+        var builder = new SMIMECSRBuilder();
+        var invAttNameExMessage = assertThrows(IllegalArgumentException.class,
+                () -> X500Name.getDefaultStyle().attrNameToOID("UNKNOWNATT")).getMessage();
+
+        assertThat(builder.toString()).isEqualTo(",TYPE=SIGNING_AND_ENCRYPTION");
+
+        assertThatNullPointerException()
+                .as("addValue(String, String)")
+                .isThrownBy(() -> new SMIMECSRBuilder().addValue((String) null, "value"));
+        assertThatNullPointerException()
+                .as("addValue(ASN1ObjectIdentifier, String)")
+                .isThrownBy(() -> new SMIMECSRBuilder().addValue((ASN1ObjectIdentifier) null, "value"));
+        assertThatNullPointerException()
+                .as("addValue(String, null)")
+                .isThrownBy(() -> new SMIMECSRBuilder().addValue("C", null));
+        assertThatIllegalArgumentException()
+                .as("addValue(String, null)")
+                .isThrownBy(() -> new SMIMECSRBuilder().addValue("UNKNOWNATT", "val"))
+                .withMessage(invAttNameExMessage);
+        assertThatExceptionOfType(AddressException.class)
+                .as("addValue(String, invalid String)")
+                .isThrownBy(() -> new SMIMECSRBuilder().addValue("CN", "invalid@example..com"));
+
+        assertThat(builder.toString()).isEqualTo(",TYPE=SIGNING_AND_ENCRYPTION");
+
+        builder.addValue("C", "DE");
+        assertThat(builder.toString()).isEqualTo("C=DE,TYPE=SIGNING_AND_ENCRYPTION");
+        builder.addValue("E", "contact@example.com");
+        assertThat(builder.toString()).isEqualTo("C=DE,E=contact@example.com,TYPE=SIGNING_AND_ENCRYPTION");
+        builder.addValue("CN", "firstcn@example.com");
+        assertThat(builder.toString()).isEqualTo("C=DE,E=contact@example.com,CN=firstcn@example.com,EMAIL=firstcn@example.com,TYPE=SIGNING_AND_ENCRYPTION");
+        builder.addValue("CN", "scnd@example.com");
+        assertThat(builder.toString()).isEqualTo("C=DE,E=contact@example.com,CN=firstcn@example.com,EMAIL=firstcn@example.com,EMAIL=scnd@example.com,TYPE=SIGNING_AND_ENCRYPTION");
+
+        builder = new SMIMECSRBuilder();
+        builder.addValue(BCStyle.C, "DE");
+        assertThat(builder.toString()).isEqualTo("C=DE,TYPE=SIGNING_AND_ENCRYPTION");
+        builder.addValue(BCStyle.EmailAddress, "contact@example.com");
+        assertThat(builder.toString()).isEqualTo("C=DE,E=contact@example.com,TYPE=SIGNING_AND_ENCRYPTION");
+        builder.addValue(BCStyle.CN, "firstcn@example.com");
+        assertThat(builder.toString()).isEqualTo("C=DE,E=contact@example.com,CN=firstcn@example.com,EMAIL=firstcn@example.com,TYPE=SIGNING_AND_ENCRYPTION");
+        builder.addValue(BCStyle.CN, "scnd@example.com");
+        assertThat(builder.toString()).isEqualTo("C=DE,E=contact@example.com,CN=firstcn@example.com,EMAIL=firstcn@example.com,EMAIL=scnd@example.com,TYPE=SIGNING_AND_ENCRYPTION");
     }
 
     /**
@@ -157,26 +201,42 @@ public class SMIMECSRBuilderTest {
      * Bouncy Castle encodes it properly.
      */
     private void smimeCsrTest(PKCS10CertificationRequest csr) {
-        X500Name name = csr.getSubject();
-        assertThat(name.getRDNs(BCStyle.CN), Matchers.arrayContaining(new RDNMatcher("mail@example.com")));
-        assertThat(name.getRDNs(BCStyle.C), Matchers.arrayContaining(new RDNMatcher("XX")));
-        assertThat(name.getRDNs(BCStyle.L), Matchers.arrayContaining(new RDNMatcher("Testville")));
-        assertThat(name.getRDNs(BCStyle.O), Matchers.arrayContaining(new RDNMatcher("Testing Co")));
-        assertThat(name.getRDNs(BCStyle.OU), Matchers.arrayContaining(new RDNMatcher("Testunit")));
-        assertThat(name.getRDNs(BCStyle.ST), Matchers.arrayContaining(new RDNMatcher("ABC")));
+        var name = csr.getSubject();
 
-        Attribute[] attr = csr.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest);
-        assertThat(attr.length, is(1));
-        ASN1Encodable[] extensions = attr[0].getAttrValues().toArray();
-        assertThat(extensions.length, is(1));
-        GeneralNames names = GeneralNames.fromExtensions((Extensions) extensions[0], Extension.subjectAlternativeName);
-        assertThat(names.getNames(), Matchers.arrayContaining(
-                new GeneralNameMatcher("mail@example.com", GeneralName.rfc822Name),
-                new GeneralNameMatcher("info@example.com", GeneralName.rfc822Name),
-                new GeneralNameMatcher("sales@example.com", GeneralName.rfc822Name),
-                new GeneralNameMatcher("shop@example.com", GeneralName.rfc822Name),
-                new GeneralNameMatcher("support@example.com", GeneralName.rfc822Name),
-                new GeneralNameMatcher("help@example.com", GeneralName.rfc822Name)));
+        try (var softly = new AutoCloseableSoftAssertions()) {
+            softly.assertThat(name.getRDNs(BCStyle.CN)).as("CN")
+                    .extracting(rdn -> rdn.getFirst().getValue().toString())
+                    .contains("mail@example.com");
+            softly.assertThat(name.getRDNs(BCStyle.C)).as("C")
+                    .extracting(rdn -> rdn.getFirst().getValue().toString())
+                    .contains("XX");
+            softly.assertThat(name.getRDNs(BCStyle.L)).as("L")
+                    .extracting(rdn -> rdn.getFirst().getValue().toString())
+                    .contains("Testville");
+            softly.assertThat(name.getRDNs(BCStyle.O)).as("O")
+                    .extracting(rdn -> rdn.getFirst().getValue().toString())
+                    .contains("Testing Co");
+            softly.assertThat(name.getRDNs(BCStyle.OU)).as("OU")
+                    .extracting(rdn -> rdn.getFirst().getValue().toString())
+                    .contains("Testunit");
+            softly.assertThat(name.getRDNs(BCStyle.ST)).as("ST")
+                    .extracting(rdn -> rdn.getFirst().getValue().toString())
+                    .contains("ABC");
+        }
+
+        var attr = csr.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest);
+        assertThat(attr).hasSize(1);
+
+        var extensions = attr[0].getAttrValues().toArray();
+        assertThat(extensions).hasSize(1);
+
+        var names = GeneralNames.fromExtensions((Extensions) extensions[0], Extension.subjectAlternativeName);
+        assertThat(names.getNames())
+                .filteredOn(gn -> gn.getTagNo() == GeneralName.rfc822Name)
+                .extracting(gn -> ASN1IA5String.getInstance(gn.getName()).getString())
+                .containsExactlyInAnyOrder("mail@example.com", "info@example.com",
+                        "sales@example.com", "shop@example.com", "support@example.com",
+                        "help@example.com");
     }
 
     /**
@@ -189,15 +249,15 @@ public class SMIMECSRBuilderTest {
      *         set or reset. If {@code null}, validation fails if key usage bits are set.
      */
     private void keyUsageTest(PKCS10CertificationRequest csr, Integer expectedUsageBits) {
-        Attribute[] attr = csr.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest);
-        assertThat(attr.length, is(1));
-        ASN1Encodable[] extensions = attr[0].getAttrValues().toArray();
-        assertThat(extensions.length, is(1));
-        DERBitString keyUsageBits = (DERBitString) ((Extensions) extensions[0]).getExtensionParsedValue(Extension.keyUsage);
+        var attr = csr.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest);
+        assertThat(attr).hasSize(1);
+        var extensions = attr[0].getAttrValues().toArray();
+        assertThat(extensions).hasSize(1);
+        var keyUsageBits = (DERBitString) ((Extensions) extensions[0]).getExtensionParsedValue(Extension.keyUsage);
         if (expectedUsageBits != null) {
-            assertThat(keyUsageBits.intValue(), is(expectedUsageBits));
+            assertThat(keyUsageBits.intValue()).isEqualTo(expectedUsageBits);
         } else {
-            assertThat(keyUsageBits, is(Matchers.nullValue()));
+            assertThat(keyUsageBits).isNull();
         }
     }
 
@@ -208,157 +268,61 @@ public class SMIMECSRBuilderTest {
     private void writerTest(SMIMECSRBuilder builder) throws IOException {
         // Write CSR to PEM
         String pem;
-        try (StringWriter out = new StringWriter()) {
+        try (var out = new StringWriter()) {
             builder.write(out);
             pem = out.toString();
         }
 
         // Make sure PEM file is properly formatted
-        assertThat(pem, Matchers.matchesPattern(
+        assertThat(pem).matches(
                   "-----BEGIN CERTIFICATE REQUEST-----[\\r\\n]+"
                 + "([a-zA-Z0-9/+=]+[\\r\\n]+)+"
-                + "-----END CERTIFICATE REQUEST-----[\\r\\n]*"));
+                + "-----END CERTIFICATE REQUEST-----[\\r\\n]*");
 
         // Read CSR from PEM
         PKCS10CertificationRequest readCsr;
-        try (PEMParser parser = new PEMParser(new StringReader(pem))) {
+        try (var parser = new PEMParser(new StringReader(pem))) {
             readCsr = (PKCS10CertificationRequest) parser.readObject();
         }
 
         // Verify that both keypairs are the same
-        assertThat(builder.getCSR(), Matchers.not(Matchers.sameInstance(readCsr)));
-        assertThat(builder.getEncoded(), is(Matchers.equalTo(readCsr.getEncoded())));
+        assertThat(builder.getCSR()).isNotSameAs(readCsr);
+        assertThat(builder.getEncoded()).isEqualTo(readCsr.getEncoded());
 
         // OutputStream is identical?
         byte[] pemBytes;
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+        try (var baos = new ByteArrayOutputStream()) {
             builder.write(baos);
             pemBytes = baos.toByteArray();
         }
-        assertThat(new String(pemBytes, UTF_8), is(Matchers.equalTo(pem)));
+        assertThat(new String(pemBytes, UTF_8)).isEqualTo(pem);
     }
 
     /**
      * Make sure an exception is thrown when nothing is set.
      */
-    @Test(expected = IllegalStateException.class)
-    public void testNoEmail() throws IOException {
-        SMIMECSRBuilder builder = new SMIMECSRBuilder();
-        builder.sign(testKey);
+    @Test
+    public void testNoEmail() {
+        assertThrows(IllegalStateException.class, () -> {
+            var builder = new SMIMECSRBuilder();
+            builder.sign(testKey);
+        });
     }
 
     /**
      * Make sure all getters will fail if the CSR is not signed.
      */
     @Test
-    public void testNoSign() throws IOException {
-        SMIMECSRBuilder builder = new SMIMECSRBuilder();
+    public void testNoSign() {
+        var builder = new SMIMECSRBuilder();
 
-        try {
-            builder.getCSR();
-            Assert.fail("getCSR(): expected exception was not thrown");
-        } catch (IllegalStateException ex) {
-            // expected
-        }
-
-        try {
-            builder.getEncoded();
-            Assert.fail("getEncoded(): expected exception was not thrown");
-        } catch (IllegalStateException ex) {
-            // expected
-        }
-
-        try (StringWriter w = new StringWriter()) {
-            builder.write(w);
-            Assert.fail("write(): expected exception was not thrown");
-        } catch (IllegalStateException ex) {
-            // expected
-        }
-    }
-
-    /**
-     * Matches {@link RDN} values.
-     */
-    private static class RDNMatcher extends BaseMatcher<RDN> {
-        private final String expectedValue;
-
-        public RDNMatcher(String expectedValue) {
-            this.expectedValue = expectedValue;
-        }
-
-        @Override
-        public boolean matches(Object item) {
-            if (!(item instanceof RDN)) {
-                return false;
+        assertThrows(IllegalStateException.class, builder::getCSR, "getCSR");
+        assertThrows(IllegalStateException.class, builder::getEncoded, "getEncoded");
+        assertThrows(IllegalStateException.class, () -> {
+            try (var w = new StringWriter()) {
+                builder.write(w);
             }
-            return expectedValue.equals(((RDN) item).getFirst().getValue().toString());
-        }
-
-        @Override
-        public void describeTo(Description description) {
-            description.appendValue(expectedValue);
-        }
-
-        @Override
-        public void describeMismatch(Object item, Description description) {
-            if (!(item instanceof RDN)) {
-                description.appendText("is a ").appendValue(item.getClass());
-            } else {
-                description.appendText("was ").appendValue(((RDN) item).getFirst().getValue());
-            }
-        }
-    }
-
-    /**
-     * Matches {@link GeneralName} DNS tagged values.
-     */
-    private static class GeneralNameMatcher extends BaseMatcher<GeneralName> {
-        private final String expectedValue;
-        private final int expectedTag;
-
-        public GeneralNameMatcher(String expectedValue, int expectedTag) {
-            this.expectedTag = expectedTag;
-            this.expectedValue = expectedValue;
-        }
-
-        @Override
-        public boolean matches(Object item) {
-            if (!(item instanceof GeneralName)) {
-                return false;
-            }
-
-            GeneralName gn = (GeneralName) item;
-
-            if (gn.getTagNo() != expectedTag) {
-                return false;
-            }
-
-            if (gn.getTagNo() == GeneralName.rfc822Name) {
-                return expectedValue.equals(DERIA5String.getInstance(gn.getName()).getString());
-            }
-
-            return false;
-        }
-
-        @Override
-        public void describeTo(Description description) {
-            description.appendValue(expectedValue);
-        }
-
-        @Override
-        public void describeMismatch(Object item, Description description) {
-            if (!(item instanceof GeneralName)) {
-                description.appendText("is a ").appendValue(item.getClass());
-                return;
-            }
-
-            GeneralName gn = (GeneralName) item;
-            if (gn.getTagNo() == GeneralName.rfc822Name) {
-                description.appendText("was EMAIL ").appendValue(DERIA5String.getInstance(gn.getName()).getString());
-            } else {
-                description.appendText("is not EMAIL, but has tag " + gn.getTagNo());
-            }
-        }
+        },"write");
     }
 
 }

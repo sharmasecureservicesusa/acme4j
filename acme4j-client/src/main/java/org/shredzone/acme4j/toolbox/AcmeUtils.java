@@ -16,21 +16,29 @@ package org.shredzone.acme4j.toolbox;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.net.IDN;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.Objects;
-import java.util.regex.Matcher;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
+import org.bouncycastle.asn1.ASN1Integer;
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
+import org.bouncycastle.asn1.x509.Certificate;
+import org.bouncycastle.cert.X509CertificateHolder;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 
 /**
@@ -63,6 +71,8 @@ public final class AcmeUtils {
                 "\n".getBytes(StandardCharsets.US_ASCII));
     private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
+
+    private static final char[] BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".toCharArray();
 
     /**
      * Enumeration of PEM labels.
@@ -99,7 +109,7 @@ public final class AcmeUtils {
      */
     public static byte[] sha256hash(String z) {
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            var md = MessageDigest.getInstance("SHA-256");
             md.update(z.getBytes(UTF_8));
             return md.digest();
         } catch (NoSuchAlgorithmException ex) {
@@ -115,9 +125,9 @@ public final class AcmeUtils {
      * @return Hex encoded string of the data (with lower case characters)
      */
     public static String hexEncode(byte[] data) {
-        char[] result = new char[data.length * 2];
-        for (int ix = 0; ix < data.length; ix++) {
-            int val = data[ix] & 0xFF;
+        var result = new char[data.length * 2];
+        for (var ix = 0; ix < data.length; ix++) {
+            var val = data[ix] & 0xFF;
             result[ix * 2] = HEX[val >>> 4];
             result[ix * 2 + 1] = HEX[val & 0x0F];
         }
@@ -144,6 +154,59 @@ public final class AcmeUtils {
      */
     public static byte[] base64UrlDecode(String base64) {
         return URL_DECODER.decode(base64);
+    }
+
+    /**
+     * Base32 encodes a byte array.
+     *
+     * @param data Byte array to encode
+     * @return Base32 encoded data (includes padding)
+     * @since 4.0.0
+     */
+    public static String base32Encode(byte[] data) {
+        var result = new StringBuilder();
+        var unconverted = new int[5];
+        var converted = new int[8];
+
+        for (var ix = 0; ix < (data.length + 4) / 5; ix++) {
+            var blocklen = unconverted.length;
+            for (var pos = 0; pos < unconverted.length; pos++) {
+                if ((ix * 5 + pos) < data.length) {
+                    unconverted[pos] = data[ix * 5 + pos] & 0xFF;
+                } else {
+                    unconverted[pos] = 0;
+                    blocklen--;
+                }
+            }
+
+            converted[0] = (unconverted[0] >> 3) & 0x1F;
+            converted[1] = ((unconverted[0] & 0x07) << 2) | ((unconverted[1] >> 6) & 0x03);
+            converted[2] = (unconverted[1] >> 1) & 0x1F;
+            converted[3] = ((unconverted[1] & 0x01) << 4) | ((unconverted[2] >> 4) & 0x0F);
+            converted[4] = ((unconverted[2] & 0x0F) << 1) | ((unconverted[3] >> 7) & 0x01);
+            converted[5] = (unconverted[3] >> 2) & 0x1F;
+            converted[6] = ((unconverted[3] & 0x03) << 3) | ((unconverted[4] >> 5) & 0x07);
+            converted[7] = unconverted[4] & 0x1F;
+
+            var padding = switch (blocklen) {
+                case 1 -> 6;
+                case 2 -> 4;
+                case 3 -> 3;
+                case 4 -> 1;
+                case 5 -> 0;
+                default -> throw new IllegalArgumentException("blocklen " + blocklen + " out of range");
+            };
+
+            Arrays.stream(converted)
+                    .limit(converted.length - padding)
+                    .map(v -> BASE32_ALPHABET[v])
+                    .forEach(v -> result.append((char) v));
+
+            if (padding > 0) {
+                result.append("=".repeat(padding));
+            }
+        }
+        return result.toString();
     }
 
     /**
@@ -175,7 +238,7 @@ public final class AcmeUtils {
      */
     public static String toAce(String domain) {
         Objects.requireNonNull(domain, "domain");
-        return IDN.toASCII(domain.trim()).toLowerCase();
+        return IDN.toASCII(domain.trim()).toLowerCase(Locale.ENGLISH);
     }
 
     /**
@@ -189,28 +252,28 @@ public final class AcmeUtils {
      * @see <a href="https://www.ietf.org/rfc/rfc3339.txt">RFC 3339</a>
      */
     public static Instant parseTimestamp(String str) {
-        Matcher m = DATE_PATTERN.matcher(str);
+        var m = DATE_PATTERN.matcher(str);
         if (!m.matches()) {
             throw new IllegalArgumentException("Illegal date: " + str);
         }
 
-        int year = Integer.parseInt(m.group(1));
-        int month = Integer.parseInt(m.group(2));
-        int dom = Integer.parseInt(m.group(3));
-        int hour = Integer.parseInt(m.group(4));
-        int minute = Integer.parseInt(m.group(5));
-        int second = Integer.parseInt(m.group(6));
+        var year = Integer.parseInt(m.group(1));
+        var month = Integer.parseInt(m.group(2));
+        var dom = Integer.parseInt(m.group(3));
+        var hour = Integer.parseInt(m.group(4));
+        var minute = Integer.parseInt(m.group(5));
+        var second = Integer.parseInt(m.group(6));
 
-        StringBuilder msStr = new StringBuilder();
+        var msStr = new StringBuilder();
         if (m.group(7) != null) {
             msStr.append(m.group(7));
         }
         while (msStr.length() < 3) {
             msStr.append('0');
         }
-        int ms = Integer.parseInt(msStr.toString());
+        var ms = Integer.parseInt(msStr.toString());
 
-        String tz = m.group(8);
+        var tz = m.group(8);
         if ("Z".equalsIgnoreCase(tz)) {
             tz = "GMT";
         } else {
@@ -220,6 +283,29 @@ public final class AcmeUtils {
         return ZonedDateTime.of(
                 year, month, dom, hour, minute, second, ms * 1_000_000,
                 ZoneId.of(tz)).toInstant();
+    }
+
+    /**
+     * Converts the given locale to an Accept-Language header value.
+     *
+     * @param locale
+     *         {@link Locale} to be used in the header
+     * @return Value that can be used in an Accept-Language header
+     */
+    public static String localeToLanguageHeader(@Nullable Locale locale) {
+        if (locale == null || "und".equals(locale.toLanguageTag())) {
+            return "*";
+        }
+
+        var langTag = locale.toLanguageTag();
+
+        var header = new StringBuilder(langTag);
+        if (langTag.indexOf('-') >= 0) {
+            header.append(',').append(locale.getLanguage()).append(";q=0.8");
+        }
+        header.append(",*;q=0.1");
+
+        return header.toString();
     }
 
     /**
@@ -270,13 +356,13 @@ public final class AcmeUtils {
     @Nullable
     public static String getContentType(@Nullable String header) {
         if (header != null) {
-            Matcher m = CONTENT_TYPE_PATTERN.matcher(header);
+            var m = CONTENT_TYPE_PATTERN.matcher(header);
             if (m.matches()) {
-                String charset = m.group(3);
+                var charset = m.group(3);
                 if (charset != null && !"utf-8".equalsIgnoreCase(charset)) {
                     throw new AcmeProtocolException("Unsupported charset " + charset);
                 }
-                return m.group(1).trim().toLowerCase();
+                return m.group(1).trim().toLowerCase(Locale.ENGLISH);
             }
         }
         return null;
@@ -292,11 +378,63 @@ public final class AcmeUtils {
      */
     public static void validateContact(URI contact) {
         if ("mailto".equalsIgnoreCase(contact.getScheme())) {
-            String address = contact.toString().substring(7);
+            var address = contact.toString().substring(7);
             if (MAIL_PATTERN.matcher(address).find()) {
                 throw new IllegalArgumentException(
                         "multiple recipients or hfields are not allowed: " + contact);
             }
+        }
+    }
+
+    /**
+     * Returns the certificate's unique identifier for renewal.
+     *
+     * @param certificate
+     *         Certificate to get the unique identifier for.
+     * @return Unique identifier
+     * @throws AcmeProtocolException
+     *         if the certificate is invalid or does not provide the necessary
+     *         information.
+     */
+    public static String getRenewalUniqueIdentifier(X509Certificate certificate) {
+        try {
+            var cert = new X509CertificateHolder(certificate.getEncoded());
+
+            var aki = Optional.of(cert)
+                    .map(X509CertificateHolder::getExtensions)
+                    .map(AuthorityKeyIdentifier::fromExtensions)
+                    .map(AuthorityKeyIdentifier::getKeyIdentifier)
+                    .map(AcmeUtils::base64UrlEncode)
+                    .orElseThrow(() -> new AcmeProtocolException("Missing or invalid Authority Key Identifier"));
+
+            var sn = Optional.of(cert)
+                    .map(X509CertificateHolder::toASN1Structure)
+                    .map(Certificate::getSerialNumber)
+                    .map(AcmeUtils::getRawInteger)
+                    .map(AcmeUtils::base64UrlEncode)
+                    .orElseThrow(() -> new AcmeProtocolException("Missing or invalid serial number"));
+
+            return aki + '.' + sn;
+        } catch (Exception ex) {
+            throw new AcmeProtocolException("Invalid certificate", ex);
+        }
+    }
+
+    /**
+     * Gets the raw integer array from ASN1Integer. This is done by encoding it to a byte
+     * array, and then skipping the INTEGER identifier. Other methods of ASN1Integer only
+     * deliver a parsed integer value that might have been mangled.
+     *
+     * @param integer
+     *         ASN1Integer to convert to raw
+     * @return Byte array of the raw integer
+     */
+    private static byte[] getRawInteger(ASN1Integer integer) {
+        try {
+            var encoded = integer.getEncoded();
+            return Arrays.copyOfRange(encoded, 2, encoded.length);
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
         }
     }
 

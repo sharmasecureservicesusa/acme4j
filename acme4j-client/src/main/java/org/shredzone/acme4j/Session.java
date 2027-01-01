@@ -13,31 +13,47 @@
  */
 package org.shredzone.acme4j;
 
-import java.net.Proxy;
+import static java.util.Objects.requireNonNull;
+
 import java.net.URI;
 import java.net.URL;
+import java.net.http.HttpClient;
 import java.security.KeyPair;
 import java.time.ZonedDateTime;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.StreamSupport;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.shredzone.acme4j.connector.Connection;
 import org.shredzone.acme4j.connector.NetworkSettings;
+import org.shredzone.acme4j.connector.NonceHolder;
 import org.shredzone.acme4j.connector.Resource;
 import org.shredzone.acme4j.exception.AcmeException;
+import org.shredzone.acme4j.exception.AcmeNotSupportedException;
 import org.shredzone.acme4j.provider.AcmeProvider;
 import org.shredzone.acme4j.provider.GenericAcmeProvider;
+import org.shredzone.acme4j.toolbox.AcmeUtils;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSON.Value;
 
 /**
- * A session stores the ACME server URI. It also tracks communication parameters.
+ * A {@link Session} tracks the entire communication with a CA.
+ * <p>
+ * To create a session instance, use its constructor. It requires the URI of the ACME
+ * server to connect to. This can be the location of the CA's directory (via {@code http}
+ * or {@code https} protocol), or a special URI (via {@code acme} protocol). See the
+ * documentation about valid URIs.
+ * <p>
+ * Starting with version 4.0.0, a session instance can be shared between multiple threads.
+ * A session won't perform parallel HTTP connections. For high-load scenarios, it is
+ * recommended to use multiple sessions.
  */
 public class Session {
 
@@ -45,12 +61,15 @@ public class Session {
 
     private final AtomicReference<Map<Resource, URL>> resourceMap = new AtomicReference<>();
     private final AtomicReference<Metadata> metadata = new AtomicReference<>();
+    private final AtomicReference<HttpClient> httpClient = new AtomicReference<>();
+    private final ReentrantLock nonceLock = new ReentrantLock();
     private final NetworkSettings networkSettings = new NetworkSettings();
     private final URI serverUri;
     private final AcmeProvider provider;
 
     private @Nullable String nonce;
-    private Locale locale = Locale.getDefault();
+    private @Nullable Locale locale = Locale.getDefault();
+    private String languageHeader = AcmeUtils.localeToLanguageHeader(Locale.getDefault());
     protected @Nullable ZonedDateTime directoryLastModified;
     protected @Nullable ZonedDateTime directoryExpires;
 
@@ -58,7 +77,11 @@ public class Session {
      * Creates a new {@link Session}.
      *
      * @param serverUri
-     *            URI string of the ACME server
+     *         URI string of the ACME server to connect to. This is either the location of
+     *         the CA's ACME directory (using {@code http} or {@code https} protocol), or
+     *         a special URI (using the {@code acme} protocol).
+     * @throws IllegalArgumentException
+     *         if no ACME provider was found for the server URI.
      */
     public Session(String serverUri) {
         this(URI.create(serverUri));
@@ -68,36 +91,36 @@ public class Session {
      * Creates a new {@link Session}.
      *
      * @param serverUri
-     *            {@link URI} of the ACME server
+     *         {@link URI} of the ACME server to connect to. This is either the location
+     *         of the CA's ACME directory (using {@code http} or {@code https} protocol),
+     *         or a special URI (using the {@code acme} protocol).
      * @throws IllegalArgumentException
-     *             if no ACME provider was found for the server URI.
+     *         if no ACME provider was found for the server URI.
      */
     public Session(URI serverUri) {
-        this.serverUri = Objects.requireNonNull(serverUri, "serverUri");
+        this.serverUri = requireNonNull(serverUri, "serverUri");
 
         if (GENERIC_PROVIDER.accepts(serverUri)) {
             provider = GENERIC_PROVIDER;
             return;
         }
 
-        final URI localServerUri = serverUri;
-
-        Iterable<AcmeProvider> providers = ServiceLoader.load(AcmeProvider.class);
+        var providers = ServiceLoader.load(AcmeProvider.class);
         provider = StreamSupport.stream(providers.spliterator(), false)
-            .filter(p -> p.accepts(localServerUri))
+            .filter(p -> p.accepts(serverUri))
             .reduce((a, b) -> {
                     throw new IllegalArgumentException("Both ACME providers "
                         + a.getClass().getSimpleName() + " and "
                         + b.getClass().getSimpleName() + " accept "
-                        + localServerUri + ". Please check your classpath.");
+                        + serverUri + ". Please check your classpath.");
                 })
-            .orElseThrow(() -> new IllegalArgumentException("No ACME provider found for " + localServerUri));
+            .orElseThrow(() -> new IllegalArgumentException("No ACME provider found for " + serverUri));
     }
 
     /**
      * Creates a new {@link Session} using the given {@link AcmeProvider}.
      * <p>
-     * This constructor should only be used for testing purposes.
+     * This constructor is only to be used for testing purposes.
      *
      * @param serverUri
      *         {@link URI} of the ACME server
@@ -106,8 +129,8 @@ public class Session {
      * @since 2.8
      */
     public Session(URI serverUri, AcmeProvider provider) {
-        this.serverUri = Objects.requireNonNull(serverUri, "serverUri");
-        this.provider = Objects.requireNonNull(provider, "provider");
+        this.serverUri = requireNonNull(serverUri, "serverUri");
+        this.provider = requireNonNull(provider, "provider");
 
         if (!provider.accepts(serverUri)) {
             throw new IllegalArgumentException("Provider does not accept " + serverUri);
@@ -135,23 +158,38 @@ public class Session {
     }
 
     /**
-     * Gets the last base64 encoded nonce, or {@code null} if the session is new.
+     * Locks the Session for the current thread, and returns a {@link NonceHolder}.
+     * <p>
+     * The current thread can lock the nonce multiple times. Other threads have to wait
+     * until the current thread unlocks the nonce.
+     *
+     * @since 4.0.0
+     */
+    public NonceHolder lockNonce() {
+        nonceLock.lock();
+        return new NonceHolder() {
+            @Override
+            public String getNonce() {
+                return Session.this.nonce;
+            }
+
+            @Override
+            public void setNonce(@Nullable String nonce) {
+                Session.this.nonce = nonce;
+            }
+
+            @Override
+            public void close() {
+                nonceLock.unlock();
+            }
+        };
+    }
+
+    /**
+     * Gets the current locale of this session, or {@code null} if no special language is
+     * selected.
      */
     @Nullable
-    public String getNonce() {
-        return nonce;
-    }
-
-    /**
-     * Sets the base64 encoded nonce received by the server.
-     */
-    public void setNonce(@Nullable String nonce) {
-        this.nonce = nonce;
-    }
-
-    /**
-     * Gets the current locale of this session.
-     */
     public Locale getLocale() {
         return locale;
     }
@@ -159,30 +197,22 @@ public class Session {
     /**
      * Sets the locale used in this session. The locale is passed to the server as
      * Accept-Language header. The server <em>may</em> respond with localized messages.
+     * The default is the system's language. If set to {@code null}, any language will be
+     * accepted.
      */
     public void setLocale(@Nullable Locale locale) {
-        this.locale = locale != null ? locale : Locale.getDefault();
+        this.locale = locale;
+        this.languageHeader = AcmeUtils.localeToLanguageHeader(locale);
     }
 
     /**
-     * Gets the {@link Proxy} to be used for connections.
+     * Gets an Accept-Language header value that matches the current locale. This method
+     * is mainly for internal use.
      *
-     * @deprecated Use {@code networkSettings().getProxy()}
+     * @since 3.0.0
      */
-    @Deprecated
-    public Proxy getProxy() {
-        return networkSettings.getProxy();
-    }
-
-    /**
-     * Sets a {@link Proxy} that is to be used for all connections. If {@code null},
-     * {@link Proxy#NO_PROXY} is used, which is also the default.
-     *
-     * @deprecated Use {@code networkSettings().setProxy(Proxy)}
-     */
-    @Deprecated
-    public void setProxy(@Nullable Proxy proxy) {
-        networkSettings.setProxy(proxy);
+    public String getLanguageHeader() {
+        return languageHeader;
     }
 
     /**
@@ -191,6 +221,7 @@ public class Session {
      * @return {@link NetworkSettings}
      * @since 2.8
      */
+    @SuppressFBWarnings("EI_EXPOSE_REP")    // behavior is intended
     public NetworkSettings networkSettings() {
         return networkSettings;
     }
@@ -210,12 +241,33 @@ public class Session {
      * @return {@link Connection}
      */
     public Connection connect() {
-        return provider.connect(getServerUri());
+        return provider.connect(getServerUri(), networkSettings, getHttpClient());
+    }
+
+    /**
+     * Returns the shared {@link HttpClient} instance for this session. The instance is
+     * created lazily on first access and then cached for reuse. This allows multiple
+     * connections to share the same HTTP client, improving resource utilization and
+     * connection pooling.
+     *
+     * @return Shared {@link HttpClient} instance
+     * @since 4.0.0
+     */
+    public HttpClient getHttpClient() {
+        var result = httpClient.get();
+        if (result == null) {
+            result = httpClient.updateAndGet(
+                    client -> client != null
+                            ? client
+                            : provider.createHttpClient(networkSettings)
+            );
+        }
+        return result;
     }
 
     /**
      * Gets the {@link URL} of the given {@link Resource}. This may involve connecting to
-     * the server and getting a directory. The result is cached.
+     * the server and fetching the directory. The result is cached.
      *
      * @param resource
      *            {@link Resource} to get the {@link URL} of
@@ -224,17 +276,28 @@ public class Session {
      *             if the server does not offer the {@link Resource}
      */
     public URL resourceUrl(Resource resource) throws AcmeException {
+        return resourceUrlOptional(resource)
+                .orElseThrow(() -> new AcmeNotSupportedException(resource.path()));
+    }
+
+    /**
+     * Gets the {@link URL} of the given {@link Resource}. This may involve connecting to
+     * the server and fetching the directory. The result is cached.
+     *
+     * @param resource
+     *            {@link Resource} to get the {@link URL} of
+     * @return {@link URL} of the resource, or empty if the resource is not available.
+     * @since 3.0.0
+     */
+    public Optional<URL> resourceUrlOptional(Resource resource) throws AcmeException {
         readDirectory();
-        URL result = resourceMap.get().get(Objects.requireNonNull(resource, "resource"));
-        if (result == null) {
-            throw new AcmeException("Server does not offer " + resource.path());
-        }
-        return result;
+        return Optional.ofNullable(resourceMap.get()
+                .get(requireNonNull(resource, "resource")));
     }
 
     /**
      * Gets the metadata of the provider's directory. This may involve connecting to the
-     * server and getting a directory. The result is cached.
+     * server and fetching the directory. The result is cached.
      *
      * @return {@link Metadata}. May contain no data, but is never {@code null}.
      */
@@ -295,8 +358,8 @@ public class Session {
     }
 
     /**
-     * Returns {@code true} if a directory is available. Should only be invoked by {@link
-     * AcmeProvider} implementations.
+     * Returns {@code true} if a copy of the directory is present in a local cache. It is
+     * not evaluated if the cached copy has expired though.
      *
      * @return {@code true} if a directory is available.
      * @since 2.10
@@ -306,12 +369,24 @@ public class Session {
     }
 
     /**
+     * Purges the directory cache. Makes sure that a fresh copy of the directory will be
+     * read from the CA on the next time the directory is accessed.
+     *
+     * @since 3.0.0
+     */
+    public void purgeDirectoryCache() {
+        setDirectoryLastModified(null);
+        setDirectoryExpires(null);
+        resourceMap.set(null);
+    }
+
+    /**
      * Reads the provider's directory, then rebuild the resource map. The resource map
      * is unchanged if the {@link AcmeProvider} returns that the directory has not been
      * changed on the remote side.
      */
     private void readDirectory() throws AcmeException {
-        JSON directoryJson = provider().directory(this, getServerUri());
+        var directoryJson = provider().directory(this, getServerUri());
         if (directoryJson == null) {
             if (!hasDirectory()) {
                 throw new AcmeException("AcmeProvider did not provide a directory");
@@ -319,21 +394,26 @@ public class Session {
             return;
         }
 
-        Value meta = directoryJson.get("meta");
+        var meta = directoryJson.get("meta");
         if (meta.isPresent()) {
             metadata.set(new Metadata(meta.asObject()));
         } else {
             metadata.set(new Metadata(JSON.empty()));
         }
 
-        Map<Resource, URL> map = new EnumMap<>(Resource.class);
-        for (Resource res : Resource.values()) {
+        var map = new EnumMap<Resource, URL>(Resource.class);
+        for (var res : Resource.values()) {
             directoryJson.get(res.path())
                     .map(Value::asURL)
                     .ifPresent(url -> map.put(res, url));
         }
 
         resourceMap.set(map);
+    }
+
+    @Override
+    protected final void finalize() {
+        // CT_CONSTRUCTOR_THROW: Prevents finalizer attack
     }
 
 }

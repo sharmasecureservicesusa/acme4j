@@ -1,6 +1,6 @@
 # Let's Encrypt
 
-Web site: [Let's Encrypt](https://letsencrypt.org)
+Website: [Let's Encrypt](https://letsencrypt.org)
 
 ## Connection URIs
 
@@ -9,4 +9,4 @@ Web site: [Let's Encrypt](https://letsencrypt.org)
 
 ## Note
 
-* Java 8u101 or higher is required for connecting to the _Let's Encrypt_ servers.
+* Let's Encrypt does not support `Account.getOrders()`, although it's required by RFC8555. Invocation will throw an `AcmeNotSupportedException`. See [this issue](https://github.com/letsencrypt/boulder/issues/3335) for more information.

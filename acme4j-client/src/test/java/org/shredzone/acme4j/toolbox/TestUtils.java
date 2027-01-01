@@ -14,13 +14,11 @@
 package org.shredzone.acme4j.toolbox;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static java.util.Collections.unmodifiableList;
-import static java.util.stream.Collectors.toList;
+import static java.util.stream.Collectors.toUnmodifiableList;
 
 import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -31,8 +29,6 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.PrivateKey;
-import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
@@ -43,11 +39,11 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 import java.util.List;
-import java.util.Map;
 import java.util.TreeMap;
 
 import javax.crypto.SecretKey;
 
+import edu.umd.cs.findbugs.annotations.Nullable;
 import org.jose4j.json.JsonUtil;
 import org.jose4j.jwk.JsonWebKey;
 import org.jose4j.jwk.JsonWebKey.OutputControlLevel;
@@ -56,6 +52,7 @@ import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.Problem;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.connector.Connection;
+import org.shredzone.acme4j.connector.NetworkSettings;
 import org.shredzone.acme4j.provider.AcmeProvider;
 
 /**
@@ -77,6 +74,9 @@ public final class TestUtils {
 
     public static final String DUMMY_NONCE = Base64.getUrlEncoder().withoutPadding().encodeToString("foo-nonce-foo".getBytes());
 
+    public static final String CERT_ISSUER = "Pebble Intermediate CA 645fc5";
+
+    public static final NetworkSettings DEFAULT_NETWORK_SETTINGS = new NetworkSettings();
 
     private TestUtils() {
         // utility class without constructor
@@ -90,9 +90,9 @@ public final class TestUtils {
      * @return Resource content as byte array.
      */
     public static byte[] getResourceAsByteArray(String name) throws IOException {
-        byte[] buffer = new byte[2048];
-        try (InputStream in = TestUtils.class.getResourceAsStream(name);
-                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        var buffer = new byte[2048];
+        try (var in = TestUtils.class.getResourceAsStream(name);
+                var out = new ByteArrayOutputStream()) {
             int len;
             while ((len = in.read(buffer)) >= 0) {
                 out.write(buffer, 0, len);
@@ -129,7 +129,7 @@ public final class TestUtils {
      */
     public static Login login() {
         try {
-            return session().login(new URL(ACCOUNT_URL), createKeyPair());
+            return session().login(URI.create(ACCOUNT_URL).toURL(), createKeyPair());
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
@@ -145,7 +145,7 @@ public final class TestUtils {
      */
     public static URL url(String url) {
         try {
-            return new URL(url);
+            return URI.create(url).toURL();
         } catch (MalformedURLException ex) {
             throw new IllegalArgumentException(url, ex);
         }
@@ -166,7 +166,7 @@ public final class TestUtils {
 
             @Override
             public Connection connect() {
-                return provider.connect(getServerUri());
+                return provider.connect(getServerUri(), DEFAULT_NETWORK_SETTINGS, getHttpClient());
             }
         };
     }
@@ -180,21 +180,19 @@ public final class TestUtils {
      *
      * @return {@link KeyPair} for testing
      */
-    public static KeyPair createKeyPair() throws IOException {
+    public static KeyPair createKeyPair() {
         try {
-            KeyFactory keyFactory = KeyFactory.getInstance(KTY);
+            var keyFactory = KeyFactory.getInstance(KTY);
 
-            X509EncodedKeySpec publicKeySpec = new X509EncodedKeySpec(
-                    getResourceAsByteArray("/public.key"));
-            PublicKey publicKey = keyFactory.generatePublic(publicKeySpec);
+            var publicKeySpec = new X509EncodedKeySpec(getResourceAsByteArray("/public.key"));
+            var publicKey = keyFactory.generatePublic(publicKeySpec);
 
-            PKCS8EncodedKeySpec privateKeySpec = new PKCS8EncodedKeySpec(
-                    getResourceAsByteArray("/private.key"));
-            PrivateKey privateKey = keyFactory.generatePrivate(privateKeySpec);
+            var privateKeySpec = new PKCS8EncodedKeySpec(getResourceAsByteArray("/private.key"));
+            var privateKey = keyFactory.generatePrivate(privateKeySpec);
 
             return new KeyPair(publicKey, privateKey);
-        } catch (NoSuchAlgorithmException | InvalidKeySpecException ex) {
-            throw new IOException(ex);
+        } catch (NoSuchAlgorithmException | InvalidKeySpecException | IOException ex) {
+            throw new IllegalStateException(ex);
         }
     }
 
@@ -209,15 +207,13 @@ public final class TestUtils {
      */
     public static KeyPair createDomainKeyPair() throws IOException {
         try {
-            KeyFactory keyFactory = KeyFactory.getInstance(KTY);
+            var keyFactory = KeyFactory.getInstance(KTY);
 
-            X509EncodedKeySpec publicKeySpec = new X509EncodedKeySpec(
-                    getResourceAsByteArray("/domain-public.key"));
-            PublicKey publicKey = keyFactory.generatePublic(publicKeySpec);
+            var publicKeySpec = new X509EncodedKeySpec(getResourceAsByteArray("/domain-public.key"));
+            var publicKey = keyFactory.generatePublic(publicKeySpec);
 
-            PKCS8EncodedKeySpec privateKeySpec = new PKCS8EncodedKeySpec(
-                    getResourceAsByteArray("/domain-private.key"));
-            PrivateKey privateKey = keyFactory.generatePrivate(privateKeySpec);
+            var privateKeySpec = new PKCS8EncodedKeySpec(getResourceAsByteArray("/domain-private.key"));
+            var privateKey = keyFactory.generatePrivate(privateKeySpec);
 
             return new KeyPair(publicKey, privateKey);
         } catch (NoSuchAlgorithmException | InvalidKeySpecException ex) {
@@ -234,8 +230,8 @@ public final class TestUtils {
      */
     public static KeyPair createECKeyPair(String name) throws IOException {
         try {
-            ECGenParameterSpec ecSpec = new ECGenParameterSpec(name);
-            KeyPairGenerator keyGen = KeyPairGenerator.getInstance("EC");
+            var ecSpec = new ECGenParameterSpec(name);
+            var keyGen = KeyPairGenerator.getInstance("EC");
             keyGen.initialize(ecSpec, new SecureRandom());
             return keyGen.generateKeyPair();
         } catch (NoSuchAlgorithmException | InvalidAlgorithmParameterException ex) {
@@ -252,9 +248,9 @@ public final class TestUtils {
      */
     public static SecretKey createSecretKey(String algorithm) throws IOException {
         try {
-            MessageDigest md = MessageDigest.getInstance(algorithm);
+            var md = MessageDigest.getInstance(algorithm);
             md.update("Turpentine".getBytes()); // A random password
-            byte[] macKey = md.digest();
+            var macKey = md.digest();
             return new HmacKey(macKey);
         } catch (NoSuchAlgorithmException ex) {
             throw new IOException(ex);
@@ -265,14 +261,16 @@ public final class TestUtils {
      * Creates a standard certificate chain for testing. This certificate is read from a
      * test resource and is guaranteed not to change between test runs.
      *
+     * @param resource
+     *         Name of the resource
      * @return List of {@link X509Certificate} for testing
      */
-    public static List<X509Certificate> createCertificate() throws IOException {
-        try (InputStream in = TestUtils.class.getResourceAsStream("/cert.pem")) {
-            CertificateFactory cf = CertificateFactory.getInstance("X.509");
-            return unmodifiableList(cf.generateCertificates(in).stream()
+    public static List<X509Certificate> createCertificate(String resource) throws IOException {
+        try (var in = TestUtils.class.getResourceAsStream(resource)) {
+            var cf = CertificateFactory.getInstance("X.509");
+            return cf.generateCertificates(in).stream()
                        .map(c -> (X509Certificate) c)
-                       .collect(toList()));
+                       .collect(toUnmodifiableList());
         } catch (CertificateException ex) {
             throw new IOException(ex);
         }
@@ -289,8 +287,8 @@ public final class TestUtils {
      *            Instance, or {@code null}
      * @return Created {@link Problem} object
      */
-    public static Problem createProblem(URI type, String detail, URL instance) {
-        JSONBuilder jb = new JSONBuilder();
+    public static Problem createProblem(URI type, String detail, @Nullable URL instance) {
+        var jb = new JSONBuilder();
         jb.put("type", type);
         jb.put("detail", detail);
         if (instance != null) {
@@ -305,23 +303,23 @@ public final class TestUtils {
      * parameters to be set in the {@link TestUtils} class.
      */
     public static void main(String... args) throws Exception {
-        KeyPairGenerator keyGen = KeyPairGenerator.getInstance("RSA");
+        var keyGen = KeyPairGenerator.getInstance("RSA");
         keyGen.initialize(2048);
-        KeyPair keyPair = keyGen.generateKeyPair();
+        var keyPair = keyGen.generateKeyPair();
 
-        try (FileOutputStream out = new FileOutputStream("public.key")) {
+        try (var out = new FileOutputStream("public.key")) {
             out.write(keyPair.getPublic().getEncoded());
         }
 
-        try (FileOutputStream out = new FileOutputStream("private.key")) {
+        try (var out = new FileOutputStream("private.key")) {
             out.write(keyPair.getPrivate().getEncoded());
         }
 
-        final JsonWebKey jwk = JsonWebKey.Factory.newJwk(keyPair.getPublic());
-        Map<String, Object> params = new TreeMap<>(jwk.toParams(OutputControlLevel.PUBLIC_ONLY));
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        var jwk = JsonWebKey.Factory.newJwk(keyPair.getPublic());
+        var params = new TreeMap<>(jwk.toParams(OutputControlLevel.PUBLIC_ONLY));
+        var md = MessageDigest.getInstance("SHA-256");
         md.update(JsonUtil.toJson(params).getBytes(UTF_8));
-        byte[] thumbprint = md.digest();
+        var thumbprint = md.digest();
 
         System.out.println("N = " + params.get("n"));
         System.out.println("E = " + params.get("e"));

@@ -13,10 +13,11 @@
  */
 package org.shredzone.acme4j;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
+import static org.assertj.core.api.Assertions.assertThat;
 
-import org.junit.Test;
+import java.util.Locale;
+
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link Status} enumeration.
@@ -28,13 +29,16 @@ public class StatusTest {
      */
     @Test
     public void testParse() {
-        for (Status s : Status.values()) {
-            Status parsed = Status.parse(s.name().toLowerCase());
-            assertThat(parsed, is(s));
+        // Would break toUpperCase() if English locale is not set, see #156.
+        Locale.setDefault(new Locale("tr"));
+
+        for (var s : Status.values()) {
+            var parsed = Status.parse(s.name().toLowerCase(Locale.ENGLISH));
+            assertThat(parsed).isEqualTo(s);
         }
 
         // unknown status returns UNKNOWN
-        assertThat(Status.parse("foo"), is(Status.UNKNOWN));
+        assertThat(Status.parse("foo")).isEqualTo(Status.UNKNOWN);
     }
 
 }

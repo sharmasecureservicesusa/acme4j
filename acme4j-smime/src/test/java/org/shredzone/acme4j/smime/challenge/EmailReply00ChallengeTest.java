@@ -13,17 +13,15 @@
  */
 package org.shredzone.acme4j.smime.challenge;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.net.URI;
 import java.net.URL;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.Status;
-import org.shredzone.acme4j.challenge.Challenge;
 import org.shredzone.acme4j.provider.AbstractAcmeProvider;
-import org.shredzone.acme4j.provider.AcmeProvider;
 import org.shredzone.acme4j.smime.SMIMETests;
 
 /**
@@ -36,11 +34,11 @@ public class EmailReply00ChallengeTest extends SMIMETests {
      */
     @Test
     public void testCreateChallenge() {
-        AcmeProvider provider = new TestAcmeProvider();
+        var provider = new TestAcmeProvider();
 
-        Challenge challenge = provider.createChallenge(mockLogin(), getJSON("emailReplyChallenge"));
-        assertThat(challenge, not(nullValue()));
-        assertThat(challenge, instanceOf(EmailReply00Challenge.class));
+        var challenge = provider.createChallenge(mockLogin(), getJSON("emailReplyChallenge"));
+        assertThat(challenge).isNotNull();
+        assertThat(challenge).isInstanceOf(EmailReply00Challenge.class);
     }
 
     /**
@@ -48,25 +46,27 @@ public class EmailReply00ChallengeTest extends SMIMETests {
      */
     @Test
     public void testEmailReplyChallenge() {
-        EmailReply00Challenge challenge = new EmailReply00Challenge(mockLogin(), getJSON("emailReplyChallenge"));
+        var challenge = new EmailReply00Challenge(mockLogin(), getJSON("emailReplyChallenge"));
 
-        assertThat(challenge.getType(), is(EmailReply00Challenge.TYPE));
-        assertThat(challenge.getStatus(), is(Status.PENDING));
-        assertThat(challenge.getToken(TOKEN_PART1), is(TOKEN_PART1 + TOKEN_PART2));
-        assertThat(challenge.getTokenPart2(), is(TOKEN_PART2));
-        assertThat(challenge.getAuthorization(TOKEN_PART1), is(KEY_AUTHORIZATION));
+        assertThat(challenge.getType()).isEqualTo(EmailReply00Challenge.TYPE);
+        assertThat(challenge.getStatus()).isEqualTo(Status.PENDING);
+        assertThat(challenge.getToken(TOKEN_PART1)).isEqualTo(TOKEN_PART1 + TOKEN_PART2);
+        assertThat(challenge.getTokenPart2()).isEqualTo(TOKEN_PART2);
+        assertThat(challenge.getAuthorization(TOKEN_PART1)).isEqualTo(KEY_AUTHORIZATION);
 
-        assertThat(challenge.getFrom(), is("acme-generator@example.org"));
-        assertThat(challenge.getExpectedSender().getAddress(), is("acme-generator@example.org"));
+        assertThat(challenge.getFrom()).isEqualTo("acme-generator@example.org");
+        assertThat(challenge.getExpectedSender().getAddress()).isEqualTo("acme-generator@example.org");
     }
 
     /**
      * Test that {@link EmailReply00Challenge#getAuthorization()} is not implemented.
      */
-    @Test(expected = UnsupportedOperationException.class)
+    @Test
     public void testInvalidGetAuthorization() {
-        EmailReply00Challenge challenge = new EmailReply00Challenge(mockLogin(), getJSON("emailReplyChallenge"));
-        challenge.getAuthorization();
+        assertThrows(UnsupportedOperationException.class, () -> {
+            var challenge = new EmailReply00Challenge(mockLogin(), getJSON("emailReplyChallenge"));
+            challenge.getAuthorization();
+        });
     }
 
     /**

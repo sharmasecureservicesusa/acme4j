@@ -20,13 +20,14 @@ import java.net.URL;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.Optional;
+import java.util.Set;
 
-import edu.umd.cs.findbugs.annotations.Nullable;
+import org.shredzone.acme4j.exception.AcmeNotSupportedException;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSON.Value;
 
 /**
- * Contains metadata related to the provider.
+ * A collection of metadata related to the CA provider.
  */
 public class Metadata {
 
@@ -43,21 +44,18 @@ public class Metadata {
     }
 
     /**
-     * Returns an {@link URI} to the current terms of service, or {@code null} if not
-     * available.
+     * Returns an {@link URI} of the current terms of service, or empty if not available.
      */
-    @Nullable
-    public URI getTermsOfService() {
-        return meta.get("termsOfService").map(Value::asURI).orElse(null);
+    public Optional<URI> getTermsOfService() {
+        return meta.get("termsOfService").map(Value::asURI);
     }
 
     /**
-     * Returns an {@link URL} to a website providing more information about the ACME
-     * server. {@code null} if not available.
+     * Returns an {@link URL} of a website providing more information about the ACME
+     * server. Empty if not available.
      */
-    @Nullable
-    public URL getWebsite() {
-        return meta.get("website").map(Value::asURL).orElse(null);
+    public Optional<URL> getWebsite() {
+        return meta.get("website").map(Value::asURL);
     }
 
     /**
@@ -80,7 +78,7 @@ public class Metadata {
     }
 
     /**
-     * Returns whether the CA supports short-term auto renewal of certificates.
+     * Returns whether the CA supports short-term auto-renewal of certificates.
      *
      * @since 2.3
      */
@@ -90,46 +88,120 @@ public class Metadata {
 
     /**
      * Returns the minimum acceptable value for the maximum validity of a certificate
-     * before auto renewal. {@code null} if the CA does not support short-term auto
-     * renewal.
+     * before auto-renewal.
      *
      * @since 2.3
+     * @throws AcmeNotSupportedException if the server does not support auto-renewal.
      */
-    @Nullable
     public Duration getAutoRenewalMinLifetime() {
-        Optional<JSON> ar = meta.get("auto-renewal").optional().map(Value::asObject);
-        if (!ar.isPresent()) {
-            return null;
-        }
-        return ar.get().get("min-lifetime").map(Value::asDuration).orElse(null);
+        return meta.getFeature("auto-renewal")
+                .map(Value::asObject)
+                .orElseGet(JSON::empty)
+                .get("min-lifetime")
+                .asDuration();
     }
 
     /**
      * Returns the maximum delta between auto-renewal end date and auto-renewal start
-     * date. {@code null} if the CA does not support short-term auto renewal.
+     * date.
      *
      * @since 2.3
+     * @throws AcmeNotSupportedException if the server does not support auto-renewal.
      */
-    @Nullable
     public Duration getAutoRenewalMaxDuration() {
-        Optional<JSON> ar = meta.get("auto-renewal").optional().map(Value::asObject);
-        if (!ar.isPresent()) {
-            return null;
-        }
-        return ar.get().get("max-duration").map(Value::asDuration).orElse(null);
+        return meta.getFeature("auto-renewal")
+                .map(Value::asObject)
+                .orElseGet(JSON::empty)
+                .get("max-duration")
+                .asDuration();
     }
 
     /**
      * Returns whether the CA also allows to fetch STAR certificates via GET request.
      *
      * @since 2.6
+     * @throws AcmeNotSupportedException if the server does not support auto-renewal.
      */
     public boolean isAutoRenewalGetAllowed() {
-        Optional<JSON> ar = meta.get("auto-renewal").optional().map(Value::asObject);
-        if (!ar.isPresent()) {
-            return false;
-        }
-        return ar.get().get("allow-certificate-get").map(Value::asBoolean).orElse(false);
+        return meta.getFeature("auto-renewal").optional()
+                .map(Value::asObject)
+                .orElseGet(JSON::empty)
+                .get("allow-certificate-get")
+                .optional()
+                .map(Value::asBoolean)
+                .orElse(false);
+    }
+
+    /**
+     * Returns whether the CA supports the profile feature.
+     *
+     * @since 3.5.0
+     * @draft This method is currently based on RFC draft draft-ietf-acme-profiles. It
+     * may be changed or removed without notice to reflect future changes to the draft.
+     * SemVer rules do not apply here.
+     */
+    public boolean isProfileAllowed() {
+        return meta.get("profiles").isPresent();
+    }
+
+    /**
+     * Returns whether the CA supports the requested profile.
+     * <p>
+     * Also returns {@code false} if profiles are not allowed in general.
+     *
+     * @since 3.5.0
+     * @draft This method is currently based on RFC draft draft-ietf-acme-profiles. It
+     * may be changed or removed without notice to reflect future changes to the draft.
+     * SemVer rules do not apply here.
+     */
+    public boolean isProfileAllowed(String profile) {
+        return getProfiles().contains(profile);
+    }
+
+    /**
+     * Returns all profiles supported by the CA. May be empty if the CA does not support
+     * profiles.
+     *
+     * @since 3.5.0
+     * @draft This method is currently based on RFC draft draft-ietf-acme-profiles. It
+     * may be changed or removed without notice to reflect future changes to the draft.
+     * SemVer rules do not apply here.
+     */
+    public Set<String> getProfiles() {
+        return meta.get("profiles")
+                .optional()
+                .map(Value::asObject)
+                .orElseGet(JSON::empty)
+                .keySet();
+    }
+
+    /**
+     * Returns a description of the requested profile. This can be a human-readable string
+     * or a URL linking to a documentation.
+     * <p>
+     * Empty if the profile is not allowed.
+     *
+     * @since 3.5.0
+     * @draft This method is currently based on RFC draft draft-ietf-acme-profiles. It
+     * may be changed or removed without notice to reflect future changes to the draft.
+     * SemVer rules do not apply here.
+     */
+    public Optional<String> getProfileDescription(String profile) {
+        return meta.get("profiles").optional()
+                .map(Value::asObject)
+                .orElseGet(JSON::empty)
+                .get(profile)
+                .optional()
+                .map(Value::asString);
+    }
+
+    /**
+     * Returns whether the CA supports subdomain auth according to RFC9444.
+     *
+     * @since 3.3.0
+     */
+    public boolean isSubdomainAuthAllowed() {
+        return meta.get("subdomainAuthAllowed").map(Value::asBoolean).orElse(false);
     }
 
     /**

@@ -33,6 +33,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Utility class that takes care of all the JOSE stuff.
+ * <p>
+ * Internal class, do not use in your project! The API may change anytime, in a breaking
+ * manner, and without prior notice.
  *
  * @since 2.7
  */
@@ -65,9 +68,9 @@ public final class JoseUtils {
     public static JSONBuilder createJoseRequest(URL url, KeyPair keypair,
                 @Nullable JSONBuilder payload, @Nullable String nonce, @Nullable String kid) {
         try {
-            PublicJsonWebKey jwk = PublicJsonWebKey.Factory.newPublicJwk(keypair.getPublic());
+            var jwk = PublicJsonWebKey.Factory.newPublicJwk(keypair.getPublic());
 
-            JsonWebSignature jws = new JsonWebSignature();
+            var jws = new JsonWebSignature();
             jws.getHeaders().setObjectHeaderValue("url", url);
 
             if (kid != null) {
@@ -93,7 +96,7 @@ public final class JoseUtils {
                 LOG.debug("  JWS Header: {}", jws.getHeaders().getFullHeaderAsJsonString());
             }
 
-            JSONBuilder jb = new JSONBuilder();
+            var jb = new JSONBuilder();
             jb.put("protected", jws.getHeaders().getEncodedHeader());
             jb.put("payload", jws.getEncodedPayload());
             jb.put("signature", jws.getEncodedSignature());
@@ -112,25 +115,27 @@ public final class JoseUtils {
      *         {@link PublicKey} of the account to register
      * @param macKey
      *         {@link SecretKey} to sign the key identifier with
+     * @param macAlgorithm
+     *         Algorithm of the MAC key
      * @param resource
      *         "newAccount" resource URL
      * @return Created JSON structure
      */
     public static Map<String, Object> createExternalAccountBinding(String kid,
-            PublicKey accountKey, SecretKey macKey, URL resource) {
+            PublicKey accountKey, SecretKey macKey, String macAlgorithm, URL resource) {
         try {
-            PublicJsonWebKey keyJwk = PublicJsonWebKey.Factory.newPublicJwk(accountKey);
+            var keyJwk = PublicJsonWebKey.Factory.newPublicJwk(accountKey);
 
-            JsonWebSignature innerJws = new JsonWebSignature();
+            var innerJws = new JsonWebSignature();
             innerJws.setPayload(keyJwk.toJson());
             innerJws.getHeaders().setObjectHeaderValue("url", resource);
             innerJws.getHeaders().setObjectHeaderValue("kid", kid);
-            innerJws.setAlgorithmHeaderValue(macKeyAlgorithm(macKey));
+            innerJws.setAlgorithmHeaderValue(macAlgorithm);
             innerJws.setKey(macKey);
             innerJws.setDoKeyValidation(false);
             innerJws.sign();
 
-            JSONBuilder outerClaim = new JSONBuilder();
+            var outerClaim = new JSONBuilder();
             outerClaim.put("protected", innerJws.getHeaders().getEncodedHeader());
             outerClaim.put("signature", innerJws.getEncodedSignature());
             outerClaim.put("payload", innerJws.getEncodedPayload());
@@ -180,7 +185,7 @@ public final class JoseUtils {
      */
     public static byte[] thumbprint(PublicKey key) {
         try {
-            PublicJsonWebKey jwk = PublicJsonWebKey.Factory.newPublicJwk(key);
+            var jwk = PublicJsonWebKey.Factory.newPublicJwk(key);
             return jwk.calculateThumbprint("SHA-256");
         } catch (JoseException ex) {
             throw new IllegalArgumentException("Bad public key", ex);
@@ -198,23 +203,13 @@ public final class JoseUtils {
      *         there is no corresponding algorithm identifier for the key
      */
     public static String keyAlgorithm(JsonWebKey jwk) {
-        if (jwk instanceof EllipticCurveJsonWebKey) {
-            EllipticCurveJsonWebKey ecjwk = (EllipticCurveJsonWebKey) jwk;
-
-            switch (ecjwk.getCurveName()) {
-                case "P-256":
-                    return AlgorithmIdentifiers.ECDSA_USING_P256_CURVE_AND_SHA256;
-
-                case "P-384":
-                    return AlgorithmIdentifiers.ECDSA_USING_P384_CURVE_AND_SHA384;
-
-                case "P-521":
-                    return AlgorithmIdentifiers.ECDSA_USING_P521_CURVE_AND_SHA512;
-
-                default:
-                    throw new IllegalArgumentException("Unknown EC name "
-                            + ecjwk.getCurveName());
-            }
+        if (jwk instanceof EllipticCurveJsonWebKey ecjwk) {
+            return switch (ecjwk.getCurveName()) {
+                case "P-256" -> AlgorithmIdentifiers.ECDSA_USING_P256_CURVE_AND_SHA256;
+                case "P-384" -> AlgorithmIdentifiers.ECDSA_USING_P384_CURVE_AND_SHA384;
+                case "P-521" -> AlgorithmIdentifiers.ECDSA_USING_P521_CURVE_AND_SHA512;
+                default -> throw new IllegalArgumentException("Unknown EC name " + ecjwk.getCurveName());
+            };
 
         } else if (jwk instanceof RsaJsonWebKey) {
             return AlgorithmIdentifiers.RSA_USING_SHA256;
@@ -239,20 +234,16 @@ public final class JoseUtils {
             throw new IllegalArgumentException("Bad algorithm: " + macKey.getAlgorithm());
         }
 
-        int size = macKey.getEncoded().length * 8;
-        switch (size) {
-            case 256:
-                return AlgorithmIdentifiers.HMAC_SHA256;
-
-            case 384:
-                return AlgorithmIdentifiers.HMAC_SHA384;
-
-            case 512:
-                return AlgorithmIdentifiers.HMAC_SHA512;
-
-            default:
-                throw new IllegalArgumentException("Bad key size: " + size);
+        var size = macKey.getEncoded().length * 8;
+        if(size < 256) {
+            throw new IllegalArgumentException("Bad key size: " + size);
+        }
+        if (size >= 512) {
+            return AlgorithmIdentifiers.HMAC_SHA512;
+        } else if (size >= 384) {
+            return AlgorithmIdentifiers.HMAC_SHA384;
+        } else {
+            return AlgorithmIdentifiers.HMAC_SHA256;
         }
     }
-
 }

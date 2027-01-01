@@ -13,21 +13,25 @@
  */
 package org.shredzone.acme4j;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static net.javacrumbs.jsonunit.assertj.JsonAssertions.assertThatJson;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatException;
 import static org.shredzone.acme4j.toolbox.TestUtils.getJSON;
 import static org.shredzone.acme4j.toolbox.TestUtils.url;
-import static uk.co.datumedge.hamcrest.json.SameJSONAs.sameJSONAs;
 
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.security.KeyPair;
+import java.util.Optional;
 
-import javax.crypto.SecretKey;
-
+import edu.umd.cs.findbugs.annotations.Nullable;
 import org.jose4j.jwx.CompactSerializer;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
+import org.shredzone.acme4j.connector.RequestSigner;
 import org.shredzone.acme4j.connector.Resource;
 import org.shredzone.acme4j.provider.TestableConnectionProvider;
 import org.shredzone.acme4j.toolbox.AcmeUtils;
@@ -49,26 +53,25 @@ public class AccountBuilderTest {
      */
     @Test
     public void testRegistration() throws Exception {
-        KeyPair accountKey = TestUtils.createKeyPair();
+        var accountKey = TestUtils.createKeyPair();
 
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             private boolean isUpdate;
 
             @Override
             public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
-                assertThat(login, is(notNullValue()));
-                assertThat(url, is(locationUrl));
-                assertThat(isUpdate, is(false));
+                assertThat(login).isNotNull();
+                assertThat(url).isEqualTo(locationUrl);
+                assertThat(isUpdate).isFalse();
                 isUpdate = true;
                 return HttpURLConnection.HTTP_OK;
             }
 
             @Override
-            public int sendSignedRequest(URL url, JSONBuilder claims, Session session, KeyPair keypair) {
-                assertThat(session, is(notNullValue()));
-                assertThat(url, is(resourceUrl));
-                assertThat(claims.toString(), sameJSONAs(getJSON("newAccount").toString()));
-                assertThat(keypair, is(accountKey));
+            public int sendSignedRequest(URL url, JSONBuilder claims, Session session, RequestSigner signer) {
+                assertThat(session).isNotNull();
+                assertThat(url).isEqualTo(resourceUrl);
+                assertThatJson(claims.toString()).isEqualTo(getJSON("newAccount").toString());
                 isUpdate = false;
                 return HttpURLConnection.HTTP_CREATED;
             }
@@ -86,21 +89,19 @@ public class AccountBuilderTest {
 
         provider.putTestResource(Resource.NEW_ACCOUNT, resourceUrl);
 
-        AccountBuilder builder = new AccountBuilder();
+        var builder = new AccountBuilder();
         builder.addContact("mailto:foo@example.com");
         builder.agreeToTermsOfService();
         builder.useKeyPair(accountKey);
 
-        Session session = provider.createSession();
-        Login login = builder.createLogin(session);
+        var session = provider.createSession();
+        var login = builder.createLogin(session);
 
-        assertThat(login.getAccountLocation(), is(locationUrl));
-
-        Account account = login.getAccount();
-        assertThat(account.getTermsOfServiceAgreed(), is(true));
-        assertThat(account.getLocation(), is(locationUrl));
-        assertThat(account.hasExternalAccountBinding(), is(false));
-        assertThat(account.getKeyIdentifier(), is(nullValue()));
+        var account = login.getAccount();
+        assertThat(account.getTermsOfServiceAgreed().orElseThrow()).isTrue();
+        assertThat(account.getLocation()).isEqualTo(locationUrl);
+        assertThat(account.hasExternalAccountBinding()).isFalse();
+        assertThat(account.getKeyIdentifier()).isEmpty();
 
         provider.close();
     }
@@ -108,29 +109,51 @@ public class AccountBuilderTest {
     /**
      * Test if a new account with Key Identifier can be created.
      */
-    @Test
-    public void testRegistrationWithKid() throws Exception {
-        KeyPair accountKey = TestUtils.createKeyPair();
-        String keyIdentifier = "NCC-1701";
-        SecretKey macKey = TestUtils.createSecretKey("SHA-256");
+    @ParameterizedTest
+    @CsvSource({
+            // Derived from key size
+            "SHA-256,HS256,,",
+            "SHA-384,HS384,,",
+            "SHA-512,HS512,,",
 
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+            // Enforced, but same as key size
+            "SHA-256,HS256,HS256,",
+            "SHA-384,HS384,HS384,",
+            "SHA-512,HS512,HS512,",
+
+            // Enforced, different from key size
+            "SHA-512,HS256,HS256,",
+
+            // Proposed by provider
+            "SHA-256,HS256,,HS256",
+            "SHA-512,HS256,,HS256",
+            "SHA-512,HS512,HS512,HS256",
+    })
+    public void testRegistrationWithKid(String keyAlg,
+                                        String expectedMacAlg,
+                                        @Nullable String macAlg,
+                                        @Nullable String providerAlg
+    ) throws Exception {
+        var accountKey = TestUtils.createKeyPair();
+        var keyIdentifier = "NCC-1701";
+        var macKey = TestUtils.createSecretKey(keyAlg);
+
+        var provider = new TestableConnectionProvider() {
             @Override
-            public int sendSignedRequest(URL url, JSONBuilder claims, Session session, KeyPair keypair) {
-                assertThat(session, is(notNullValue()));
-                assertThat(url, is(resourceUrl));
-                assertThat(keypair, is(accountKey));
+            public int sendSignedRequest(URL url, JSONBuilder claims, Session session, RequestSigner signer) {
+                assertThat(session).isNotNull();
+                assertThat(url).isEqualTo(resourceUrl);
 
-                JSON binding = claims.toJSON()
+                var binding = claims.toJSON()
                                 .get("externalAccountBinding")
                                 .asObject();
 
-                String encodedHeader = binding.get("protected").asString();
-                String encodedSignature = binding.get("signature").asString();
-                String encodedPayload = binding.get("payload").asString();
-                String serialized = CompactSerializer.serialize(encodedHeader, encodedPayload, encodedSignature);
+                var encodedHeader = binding.get("protected").asString();
+                var encodedSignature = binding.get("signature").asString();
+                var encodedPayload = binding.get("payload").asString();
+                var serialized = CompactSerializer.serialize(encodedHeader, encodedPayload, encodedSignature);
 
-                JoseUtilsTest.assertExternalAccountBinding(serialized, resourceUrl, keyIdentifier, macKey);
+                JoseUtilsTest.assertExternalAccountBinding(serialized, resourceUrl, keyIdentifier, macKey, expectedMacAlg);
 
                 return HttpURLConnection.HTTP_CREATED;
             }
@@ -144,20 +167,41 @@ public class AccountBuilderTest {
             public JSON readJsonResponse() {
                 return JSON.empty();
             }
+
+            @Override
+            public Optional<String> getProposedEabMacAlgorithm() {
+                return Optional.ofNullable(providerAlg);
+            }
         };
 
         provider.putTestResource(Resource.NEW_ACCOUNT, resourceUrl);
+        provider.putMetadata("externalAccountRequired", true);
 
-        AccountBuilder builder = new AccountBuilder();
+        var builder = new AccountBuilder();
         builder.useKeyPair(accountKey);
         builder.withKeyIdentifier(keyIdentifier, AcmeUtils.base64UrlEncode(macKey.getEncoded()));
+        if (macAlg != null) {
+            builder.withMacAlgorithm(macAlg);
+        }
 
-        Session session = provider.createSession();
-        Login login = builder.createLogin(session);
+        var session = provider.createSession();
+        var login = builder.createLogin(session);
 
-        assertThat(login.getAccountLocation(), is(locationUrl));
+        assertThat(login.getAccount().getLocation()).isEqualTo(locationUrl);
 
         provider.close();
+    }
+
+    /**
+     * Test if invalid mac algorithms are rejected.
+     */
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"foo", "null", "false", "none", "HS-256", "hs256", "HS128", "RS256"})
+    public void testRejectInvalidMacAlg(@Nullable String macAlg) {
+        assertThatException().isThrownBy(() -> {
+            new AccountBuilder().withMacAlgorithm(macAlg);
+        }).isInstanceOfAny(IllegalArgumentException.class, NullPointerException.class);
     }
 
     /**
@@ -165,15 +209,14 @@ public class AccountBuilderTest {
      */
     @Test
     public void testOnlyExistingRegistration() throws Exception {
-        KeyPair accountKey = TestUtils.createKeyPair();
+        var accountKey = TestUtils.createKeyPair();
 
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
-            public int sendSignedRequest(URL url, JSONBuilder claims, Session session, KeyPair keypair) {
-                assertThat(session, is(notNullValue()));
-                assertThat(url, is(resourceUrl));
-                assertThat(claims.toString(), sameJSONAs(getJSON("newAccountOnlyExisting").toString()));
-                assertThat(keypair, is(accountKey));
+            public int sendSignedRequest(URL url, JSONBuilder claims, Session session, RequestSigner signer) {
+                assertThat(session).isNotNull();
+                assertThat(url).isEqualTo(resourceUrl);
+                assertThatJson(claims.toString()).isEqualTo(getJSON("newAccountOnlyExisting").toString());
                 return HttpURLConnection.HTTP_OK;
             }
 
@@ -190,22 +233,26 @@ public class AccountBuilderTest {
 
         provider.putTestResource(Resource.NEW_ACCOUNT, resourceUrl);
 
-        AccountBuilder builder = new AccountBuilder();
+        var builder = new AccountBuilder();
         builder.useKeyPair(accountKey);
         builder.onlyExisting();
 
-        Session session = provider.createSession();
-        Login login = builder.createLogin(session);
+        var session = provider.createSession();
+        var login = builder.createLogin(session);
 
-        assertThat(login.getAccountLocation(), is(locationUrl));
+        assertThat(login.getAccount().getLocation()).isEqualTo(locationUrl);
 
         provider.close();
     }
 
     @Test
     public void testEmailAddresses() {
-        AccountBuilder builder = Mockito.spy(AccountBuilder.class);
+        var builder = Mockito.spy(AccountBuilder.class);
         builder.addEmail("foo@example.com");
         Mockito.verify(builder).addContact(Mockito.eq("mailto:foo@example.com"));
+
+        // mailto is still accepted if present
+        builder.addEmail("mailto:bar@example.com");
+        Mockito.verify(builder).addContact(Mockito.eq("mailto:bar@example.com"));
     }
 }

@@ -13,14 +13,17 @@
  */
 package org.shredzone.acme4j.challenge;
 
+import java.io.Serial;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumSet;
+import java.util.Optional;
 
-import edu.umd.cs.findbugs.annotations.Nullable;
 import org.shredzone.acme4j.AcmeJsonResource;
 import org.shredzone.acme4j.Login;
+import org.shredzone.acme4j.PollableResource;
 import org.shredzone.acme4j.Problem;
 import org.shredzone.acme4j.Status;
-import org.shredzone.acme4j.connector.Connection;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
 import org.shredzone.acme4j.toolbox.JSON;
@@ -34,11 +37,12 @@ import org.slf4j.LoggerFactory;
  * implementations, but it is also used if the ACME server offers a proprietary challenge
  * that is unknown to acme4j.
  * <p>
- * Subclasses must override {@link Challenge#acceptable(String)} so it only accepts the
- * own type. {@link Challenge#prepareResponse(JSONBuilder)} should be overridden to put
- * all required data to the response.
+ * Subclasses must override {@link Challenge#acceptable(String)} so it only accepts its
+ * own type. {@link Challenge#prepareResponse(JSONBuilder)} can be overridden to put all
+ * required data to the challenge response.
  */
-public class Challenge extends AcmeJsonResource {
+public class Challenge extends AcmeJsonResource implements PollableResource {
+    @Serial
     private static final long serialVersionUID = 2338794776848388099L;
     private static final Logger LOG = LoggerFactory.getLogger(Challenge.class);
 
@@ -73,7 +77,11 @@ public class Challenge extends AcmeJsonResource {
      * <p>
      * Possible values are: {@link Status#PENDING}, {@link Status#PROCESSING},
      * {@link Status#VALID}, {@link Status#INVALID}.
+     * <p>
+     * A challenge is only completed when it reaches either status {@link Status#VALID} or
+     * {@link Status#INVALID}.
      */
+    @Override
     public Status getStatus() {
         return getJSON().get(KEY_STATUS).asStatus();
     }
@@ -81,9 +89,8 @@ public class Challenge extends AcmeJsonResource {
     /**
      * Returns the validation date, if returned by the server.
      */
-    @Nullable
-    public Instant getValidated() {
-        return getJSON().get(KEY_VALIDATED).map(Value::asInstant).orElse(null);
+    public Optional<Instant> getValidated() {
+        return getJSON().get(KEY_VALIDATED).map(Value::asInstant);
     }
 
     /**
@@ -91,28 +98,30 @@ public class Challenge extends AcmeJsonResource {
      * server. If there are multiple errors, they can be found in
      * {@link Problem#getSubProblems()}.
      */
-    @Nullable
-    public Problem getError() {
-        return getJSON().get(KEY_ERROR)
-                    .map(it -> it.asProblem(getLocation()))
-                    .orElse(null);
+    public Optional<Problem> getError() {
+        return getJSON().get(KEY_ERROR).map(it -> it.asProblem(getLocation()));
     }
 
     /**
-     * Exports the response state, as preparation for triggering the challenge.
+     * Prepares the response message for triggering the challenge. Subclasses can add
+     * fields to the {@link JSONBuilder} as required by the challenge. Implementations of
+     * subclasses should make sure that {@link #prepareResponse(JSONBuilder)} of the
+     * superclass is invoked.
      *
      * @param response
-     *            {@link JSONBuilder} to write the response to
+     *         {@link JSONBuilder} to write the response to
      */
     protected void prepareResponse(JSONBuilder response) {
         // Do nothing here...
     }
 
     /**
-     * Checks if the type is acceptable to this challenge.
+     * Checks if the type is acceptable to this challenge. This generic class only checks
+     * if the type is not blank. Subclasses should instead check if the given type matches
+     * expected challenge type.
      *
      * @param type
-     *            Type to check
+     *         Type to check
      * @return {@code true} if acceptable, {@code false} if not
      */
     protected boolean acceptable(String type) {
@@ -121,13 +130,13 @@ public class Challenge extends AcmeJsonResource {
 
     @Override
     protected void setJSON(JSON json) {
-        String type = json.get(KEY_TYPE).asString();
+        var type = json.get(KEY_TYPE).asString();
 
         if (!acceptable(type)) {
             throw new AcmeProtocolException("incompatible type " + type + " for this challenge");
         }
 
-        String loc = json.get(KEY_URL).asString();
+        var loc = json.get(KEY_URL).asString();
         if (!loc.equals(getLocation().toString())) {
             throw new AcmeProtocolException("challenge has changed its location");
         }
@@ -139,19 +148,49 @@ public class Challenge extends AcmeJsonResource {
      * Triggers this {@link Challenge}. The ACME server is requested to validate the
      * response. Note that the validation is performed asynchronously by the ACME server.
      * <p>
+     * After a challenge is triggered, it changes to {@link Status#PENDING}. As soon as
+     * validation takes place, it changes to {@link Status#PROCESSING}. After validation
+     * the status changes to {@link Status#VALID} or {@link Status#INVALID}, depending on
+     * the outcome of the validation.
+     * <p>
+     * If the challenge requires a resource to be set on your side (e.g. a DNS record or
+     * an HTTP file), it <em>must</em> be reachable from public before {@link #trigger()}
+     * is invoked, and <em>must not</em> be taken down until the challenge has reached
+     * {@link Status#VALID} or {@link Status#INVALID}.
+     * <p>
      * If this method is invoked a second time, the ACME server is requested to retry the
      * validation. This can be useful if the client state has changed, for example after a
      * firewall rule has been updated.
+     *
+     * @see #waitForCompletion(Duration)
      */
     public void trigger() throws AcmeException {
         LOG.debug("trigger");
-        try (Connection conn = getSession().connect()) {
-            JSONBuilder claims = new JSONBuilder();
+        try (var conn = getSession().connect()) {
+            var claims = new JSONBuilder();
             prepareResponse(claims);
 
             conn.sendSignedRequest(getLocation(), claims, getLogin());
             setJSON(conn.readJsonResponse());
         }
+    }
+
+    /**
+     * Waits until the challenge is completed.
+     * <p>
+     * Is is completed if it reaches either {@link Status#VALID} or
+     * {@link Status#INVALID}.
+     * <p>
+     * This method is synchronous and blocks the current thread.
+     *
+     * @param timeout
+     *         Timeout until a terminal status must have been reached
+     * @return Status that was reached
+     * @since 3.4.0
+     */
+    public Status waitForCompletion(Duration timeout)
+            throws AcmeException, InterruptedException {
+        return waitForStatus(EnumSet.of(Status.VALID, Status.INVALID), timeout);
     }
 
 }

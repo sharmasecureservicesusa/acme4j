@@ -13,10 +13,9 @@
  */
 package org.shredzone.acme4j;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.junit.Assert.fail;
-import static org.shredzone.acme4j.toolbox.AcmeUtils.parseTimestamp;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.shredzone.acme4j.toolbox.TestUtils.getJSON;
 import static org.shredzone.acme4j.toolbox.TestUtils.url;
 
@@ -25,16 +24,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.challenge.Challenge;
 import org.shredzone.acme4j.challenge.Dns01Challenge;
 import org.shredzone.acme4j.challenge.Http01Challenge;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
-import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.exception.AcmeProtocolException;
-import org.shredzone.acme4j.exception.AcmeRetryAfterException;
 import org.shredzone.acme4j.provider.TestableConnectionProvider;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
@@ -54,26 +53,26 @@ public class AuthorizationTest {
      */
     @Test
     public void testFindChallenge() throws IOException {
-        Authorization authorization = createChallengeAuthorization();
+        var authorization = createChallengeAuthorization();
 
         // A snail mail challenge is not available at all
-        Challenge c1 = authorization.findChallenge(SNAILMAIL_TYPE);
-        assertThat(c1, is(nullValue()));
+        var c1 = authorization.findChallenge(SNAILMAIL_TYPE);
+        assertThat(c1).isEmpty();
 
         // HttpChallenge is available
-        Challenge c2 = authorization.findChallenge(Http01Challenge.TYPE);
-        assertThat(c2, is(notNullValue()));
-        assertThat(c2, is(instanceOf(Http01Challenge.class)));
+        var c2 = authorization.findChallenge(Http01Challenge.TYPE);
+        assertThat(c2).isNotEmpty();
+        assertThat(c2.get()).isInstanceOf(Http01Challenge.class);
 
         // Dns01Challenge is available
-        Challenge c3 = authorization.findChallenge(Dns01Challenge.TYPE);
-        assertThat(c3, is(notNullValue()));
-        assertThat(c3, is(instanceOf(Dns01Challenge.class)));
+        var c3 = authorization.findChallenge(Dns01Challenge.TYPE);
+        assertThat(c3).isNotEmpty();
+        assertThat(c3.get()).isInstanceOf(Dns01Challenge.class);
 
         // TlsAlpn01Challenge is available
-        Challenge c4 = authorization.findChallenge(TlsAlpn01Challenge.TYPE);
-        assertThat(c4, is(notNullValue()));
-        assertThat(c4, is(instanceOf(TlsAlpn01Challenge.class)));
+        var c4 = authorization.findChallenge(TlsAlpn01Challenge.TYPE);
+        assertThat(c4).isNotEmpty();
+        assertThat(c4.get()).isInstanceOf(TlsAlpn01Challenge.class);
     }
 
     /**
@@ -81,33 +80,35 @@ public class AuthorizationTest {
      */
     @Test
     public void testFindChallengeByType() throws IOException {
-        Authorization authorization = createChallengeAuthorization();
+        var authorization = createChallengeAuthorization();
 
         // A snail mail challenge is not available at all
-        NonExistingChallenge c1 = authorization.findChallenge(NonExistingChallenge.class);
-        assertThat(c1, is(nullValue()));
+        var c1 = authorization.findChallenge(NonExistingChallenge.class);
+        assertThat(c1).isEmpty();
 
         // HttpChallenge is available
-        Http01Challenge c2 = authorization.findChallenge(Http01Challenge.class);
-        assertThat(c2, is(notNullValue()));
+        var c2 = authorization.findChallenge(Http01Challenge.class);
+        assertThat(c2).isNotEmpty();
 
         // Dns01Challenge is available
-        Dns01Challenge c3 = authorization.findChallenge(Dns01Challenge.class);
-        assertThat(c3, is(notNullValue()));
+        var c3 = authorization.findChallenge(Dns01Challenge.class);
+        assertThat(c3).isNotEmpty();
 
         // TlsAlpn01Challenge is available
-        TlsAlpn01Challenge c4 = authorization.findChallenge(TlsAlpn01Challenge.class);
-        assertThat(c4, is(notNullValue()));
+        var c4 = authorization.findChallenge(TlsAlpn01Challenge.class);
+        assertThat(c4).isNotEmpty();
     }
 
     /**
      * Test that {@link Authorization#findChallenge(String)} fails on duplicate
      * challenges.
      */
-    @Test(expected = AcmeProtocolException.class)
-    public void testFailDuplicateChallenges() throws IOException {
-        Authorization authorization = createChallengeAuthorization();
-        authorization.findChallenge(DUPLICATE_TYPE);
+    @Test
+    public void testFailDuplicateChallenges() {
+        assertThrows(AcmeProtocolException.class, () -> {
+            var authorization = createChallengeAuthorization();
+            authorization.findChallenge(DUPLICATE_TYPE);
+        });
     }
 
     /**
@@ -115,10 +116,10 @@ public class AuthorizationTest {
      */
     @Test
     public void testUpdate() throws Exception {
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
             public int sendSignedPostAsGetRequest(URL url, Login login) {
-                assertThat(url, is(locationUrl));
+                assertThat(url).isEqualTo(locationUrl);
                 return HttpURLConnection.HTTP_OK;
             }
 
@@ -126,32 +127,27 @@ public class AuthorizationTest {
             public JSON readJsonResponse() {
                 return getJSON("updateAuthorizationResponse");
             }
-
-            @Override
-            public void handleRetryAfter(String message) {
-                // Just do nothing
-            }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
         provider.putTestChallenge("http-01", Http01Challenge::new);
         provider.putTestChallenge("dns-01", Dns01Challenge::new);
         provider.putTestChallenge("tls-alpn-01", TlsAlpn01Challenge::new);
 
-        Authorization auth = new Authorization(login, locationUrl);
-        auth.update();
+        var auth = new Authorization(login, locationUrl);
+        auth.fetch();
 
-        assertThat(auth.getIdentifier().getDomain(), is("example.org"));
-        assertThat(auth.getStatus(), is(Status.VALID));
-        assertThat(auth.isWildcard(), is(false));
-        assertThat(auth.getExpires(), is(parseTimestamp("2016-01-02T17:12:40Z")));
-        assertThat(auth.getLocation(), is(locationUrl));
+        assertThat(auth.getIdentifier().getDomain()).isEqualTo("example.org");
+        assertThat(auth.getStatus()).isEqualTo(Status.VALID);
+        assertThat(auth.isWildcard()).isFalse();
+        assertThat(auth.getExpires().orElseThrow()).isCloseTo("2016-01-02T17:12:40Z", within(1, ChronoUnit.SECONDS));
+        assertThat(auth.getLocation()).isEqualTo(locationUrl);
 
-        assertThat(auth.getChallenges(), containsInAnyOrder(
+        assertThat(auth.getChallenges()).containsExactlyInAnyOrder(
                         provider.getChallenge(Http01Challenge.TYPE),
                         provider.getChallenge(Dns01Challenge.TYPE),
-                        provider.getChallenge(TlsAlpn01Challenge.TYPE)));
+                        provider.getChallenge(TlsAlpn01Challenge.TYPE));
 
         provider.close();
     }
@@ -161,10 +157,10 @@ public class AuthorizationTest {
      */
     @Test
     public void testWildcard() throws Exception {
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
             public int sendSignedPostAsGetRequest(URL url, Login login) {
-                assertThat(url, is(locationUrl));
+                assertThat(url).isEqualTo(locationUrl);
                 return HttpURLConnection.HTTP_OK;
             }
 
@@ -172,28 +168,23 @@ public class AuthorizationTest {
             public JSON readJsonResponse() {
                 return getJSON("updateAuthorizationWildcardResponse");
             }
-
-            @Override
-            public void handleRetryAfter(String message) {
-                // Just do nothing
-            }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
         provider.putTestChallenge("dns-01", Dns01Challenge::new);
 
-        Authorization auth = new Authorization(login, locationUrl);
-        auth.update();
+        var auth = new Authorization(login, locationUrl);
+        auth.fetch();
 
-        assertThat(auth.getIdentifier().getDomain(), is("example.org"));
-        assertThat(auth.getStatus(), is(Status.VALID));
-        assertThat(auth.isWildcard(), is(true));
-        assertThat(auth.getExpires(), is(parseTimestamp("2016-01-02T17:12:40Z")));
-        assertThat(auth.getLocation(), is(locationUrl));
+        assertThat(auth.getIdentifier().getDomain()).isEqualTo("example.org");
+        assertThat(auth.getStatus()).isEqualTo(Status.VALID);
+        assertThat(auth.isWildcard()).isTrue();
+        assertThat(auth.getExpires().orElseThrow()).isCloseTo("2016-01-02T17:12:40Z", within(1, ChronoUnit.SECONDS));
+        assertThat(auth.getLocation()).isEqualTo(locationUrl);
 
-        assertThat(auth.getChallenges(), containsInAnyOrder(
-                        provider.getChallenge(Dns01Challenge.TYPE)));
+        assertThat(auth.getChallenges()).containsExactlyInAnyOrder(
+                        provider.getChallenge(Dns01Challenge.TYPE));
 
         provider.close();
     }
@@ -203,13 +194,13 @@ public class AuthorizationTest {
      */
     @Test
     public void testLazyLoading() throws Exception {
-        final AtomicBoolean requestWasSent = new AtomicBoolean(false);
+        var requestWasSent = new AtomicBoolean(false);
 
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
             public int sendSignedPostAsGetRequest(URL url, Login login) {
                 requestWasSent.set(true);
-                assertThat(url, is(locationUrl));
+                assertThat(url).isEqualTo(locationUrl);
                 return HttpURLConnection.HTTP_OK;
             }
 
@@ -217,33 +208,28 @@ public class AuthorizationTest {
             public JSON readJsonResponse() {
                 return getJSON("updateAuthorizationResponse");
             }
-
-            @Override
-            public void handleRetryAfter(String message) {
-                // Just do nothing
-            }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
         provider.putTestChallenge("http-01", Http01Challenge::new);
         provider.putTestChallenge("dns-01", Dns01Challenge::new);
         provider.putTestChallenge("tls-alpn-01", TlsAlpn01Challenge::new);
 
-        Authorization auth = new Authorization(login, locationUrl);
+        var auth = new Authorization(login, locationUrl);
 
         // Lazy loading
-        assertThat(requestWasSent.get(), is(false));
-        assertThat(auth.getIdentifier().getDomain(), is("example.org"));
-        assertThat(requestWasSent.get(), is(true));
+        assertThat(requestWasSent).isFalse();
+        assertThat(auth.getIdentifier().getDomain()).isEqualTo("example.org");
+        assertThat(requestWasSent).isTrue();
 
         // Subsequent queries do not trigger another load
         requestWasSent.set(false);
-        assertThat(auth.getIdentifier().getDomain(), is("example.org"));
-        assertThat(auth.getStatus(), is(Status.VALID));
-        assertThat(auth.isWildcard(), is(false));
-        assertThat(auth.getExpires(), is(parseTimestamp("2016-01-02T17:12:40Z")));
-        assertThat(requestWasSent.get(), is(false));
+        assertThat(auth.getIdentifier().getDomain()).isEqualTo("example.org");
+        assertThat(auth.getStatus()).isEqualTo(Status.VALID);
+        assertThat(auth.isWildcard()).isFalse();
+        assertThat(auth.getExpires().orElseThrow()).isCloseTo("2016-01-02T17:12:40Z", within(1, ChronoUnit.SECONDS));
+        assertThat(requestWasSent).isFalse();
 
         provider.close();
     }
@@ -253,12 +239,12 @@ public class AuthorizationTest {
      */
     @Test
     public void testUpdateRetryAfter() throws Exception {
-        final Instant retryAfter = Instant.now().plus(Duration.ofSeconds(30));
+        var retryAfter = Instant.now().plus(Duration.ofSeconds(30));
 
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
             public int sendSignedPostAsGetRequest(URL url, Login login) {
-                assertThat(url, is(locationUrl));
+                assertThat(url).isEqualTo(locationUrl);
                 return HttpURLConnection.HTTP_OK;
             }
 
@@ -268,36 +254,31 @@ public class AuthorizationTest {
             }
 
             @Override
-            public void handleRetryAfter(String message) throws AcmeException {
-                throw new AcmeRetryAfterException(message, retryAfter);
+            public Optional<Instant> getRetryAfter() {
+                return Optional.of(retryAfter);
             }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
         provider.putTestChallenge("http-01", Http01Challenge::new);
         provider.putTestChallenge("dns-01", Dns01Challenge::new);
         provider.putTestChallenge("tls-alpn-01", TlsAlpn01Challenge::new);
 
-        Authorization auth = new Authorization(login, locationUrl);
+        var auth = new Authorization(login, locationUrl);
+        var returnedRetryAfter = auth.fetch();
+        assertThat(returnedRetryAfter).hasValue(retryAfter);
 
-        try {
-            auth.update();
-            fail("Expected AcmeRetryAfterException");
-        } catch (AcmeRetryAfterException ex) {
-            assertThat(ex.getRetryAfter(), is(retryAfter));
-        }
+        assertThat(auth.getIdentifier().getDomain()).isEqualTo("example.org");
+        assertThat(auth.getStatus()).isEqualTo(Status.VALID);
+        assertThat(auth.isWildcard()).isFalse();
+        assertThat(auth.getExpires().orElseThrow()).isCloseTo("2016-01-02T17:12:40Z", within(1, ChronoUnit.SECONDS));
+        assertThat(auth.getLocation()).isEqualTo(locationUrl);
 
-        assertThat(auth.getIdentifier().getDomain(), is("example.org"));
-        assertThat(auth.getStatus(), is(Status.VALID));
-        assertThat(auth.isWildcard(), is(false));
-        assertThat(auth.getExpires(), is(parseTimestamp("2016-01-02T17:12:40Z")));
-        assertThat(auth.getLocation(), is(locationUrl));
-
-        assertThat(auth.getChallenges(), containsInAnyOrder(
+        assertThat(auth.getChallenges()).containsExactlyInAnyOrder(
                         provider.getChallenge(Http01Challenge.TYPE),
                         provider.getChallenge(Dns01Challenge.TYPE),
-                        provider.getChallenge(TlsAlpn01Challenge.TYPE)));
+                        provider.getChallenge(TlsAlpn01Challenge.TYPE));
 
         provider.close();
     }
@@ -307,13 +288,13 @@ public class AuthorizationTest {
      */
     @Test
     public void testDeactivate() throws Exception {
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
             public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
-                JSON json = claims.toJSON();
-                assertThat(json.get("status").asString(), is("deactivated"));
-                assertThat(url, is(locationUrl));
-                assertThat(login, is(notNullValue()));
+                var json = claims.toJSON();
+                assertThat(json.get("status").asString()).isEqualTo("deactivated");
+                assertThat(url).isEqualTo(locationUrl);
+                assertThat(login).isNotNull();
                 return HttpURLConnection.HTTP_OK;
             }
 
@@ -323,13 +304,13 @@ public class AuthorizationTest {
             }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
         provider.putTestChallenge("http-01", Http01Challenge::new);
         provider.putTestChallenge("dns-01", Dns01Challenge::new);
         provider.putTestChallenge("tls-alpn-01", TlsAlpn01Challenge::new);
 
-        Authorization auth = new Authorization(login, locationUrl);
+        var auth = new Authorization(login, locationUrl);
         auth.deactivate();
 
         provider.close();
@@ -339,15 +320,15 @@ public class AuthorizationTest {
      * Creates an {@link Authorization} instance with a set of challenges.
      */
     private Authorization createChallengeAuthorization() throws IOException {
-        try (TestableConnectionProvider provider = new TestableConnectionProvider()) {
-            Login login = provider.createLogin();
+        try (var provider = new TestableConnectionProvider()) {
+            var login = provider.createLogin();
 
             provider.putTestChallenge(Http01Challenge.TYPE, Http01Challenge::new);
             provider.putTestChallenge(Dns01Challenge.TYPE, Dns01Challenge::new);
             provider.putTestChallenge(TlsAlpn01Challenge.TYPE, TlsAlpn01Challenge::new);
             provider.putTestChallenge(DUPLICATE_TYPE, Challenge::new);
 
-            Authorization authorization = new Authorization(login, locationUrl);
+            var authorization = new Authorization(login, locationUrl);
             authorization.setJSON(getJSON("authorizationChallenges"));
             return authorization;
         }

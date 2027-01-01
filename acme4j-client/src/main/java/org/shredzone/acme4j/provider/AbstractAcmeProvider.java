@@ -13,8 +13,8 @@
  */
 package org.shredzone.acme4j.provider;
 
-import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.time.ZonedDateTime;
 import java.util.Collections;
 import java.util.HashMap;
@@ -26,12 +26,15 @@ import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.Session;
 import org.shredzone.acme4j.challenge.Challenge;
 import org.shredzone.acme4j.challenge.Dns01Challenge;
+import org.shredzone.acme4j.challenge.DnsAccount01Challenge;
+import org.shredzone.acme4j.challenge.DnsPersist01Challenge;
 import org.shredzone.acme4j.challenge.Http01Challenge;
 import org.shredzone.acme4j.challenge.TlsAlpn01Challenge;
 import org.shredzone.acme4j.challenge.TokenChallenge;
 import org.shredzone.acme4j.connector.Connection;
 import org.shredzone.acme4j.connector.DefaultConnection;
 import org.shredzone.acme4j.connector.HttpConnector;
+import org.shredzone.acme4j.connector.NetworkSettings;
 import org.shredzone.acme4j.exception.AcmeException;
 import org.shredzone.acme4j.toolbox.JSON;
 
@@ -43,26 +46,28 @@ import org.shredzone.acme4j.toolbox.JSON;
  * and {@link AbstractAcmeProvider#resolve(URI)}.
  */
 public abstract class AbstractAcmeProvider implements AcmeProvider {
+    private static final int HTTP_NOT_MODIFIED = 304;
 
     private static final Map<String, ChallengeProvider> CHALLENGES = challengeMap();
 
     @Override
-    public Connection connect(URI serverUri) {
-        return new DefaultConnection(createHttpConnector());
+    public Connection connect(URI serverUri, NetworkSettings networkSettings, HttpClient httpClient) {
+        return new DefaultConnection(createHttpConnector(networkSettings, httpClient));
     }
 
     @Override
     public JSON directory(Session session, URI serverUri) throws AcmeException {
-        ZonedDateTime expires = session.getDirectoryExpires();
+        var expires = session.getDirectoryExpires();
         if (expires != null && expires.isAfter(ZonedDateTime.now())) {
             // The cached directory is still valid
             return null;
         }
 
-        try (Connection conn = connect(serverUri)) {
-            ZonedDateTime lastModified = session.getDirectoryLastModified();
-            int rc = conn.sendRequest(resolve(serverUri), session, lastModified);
-            if (lastModified != null && rc == HttpURLConnection.HTTP_NOT_MODIFIED) {
+        try (var nonceHolder = session.lockNonce();
+             var conn = connect(serverUri, session.networkSettings(), session.getHttpClient())) {
+            var lastModified = session.getDirectoryLastModified();
+            var rc = conn.sendRequest(resolve(serverUri), session, lastModified);
+            if (lastModified != null && rc == HTTP_NOT_MODIFIED) {
                 // The server has not been modified since
                 return null;
             }
@@ -72,30 +77,29 @@ public abstract class AbstractAcmeProvider implements AcmeProvider {
             session.setDirectoryExpires(conn.getExpiration().orElse(null));
 
             // use nonce header if there is one, saves a HEAD request...
-            String nonce = conn.getNonce();
-            if (nonce != null) {
-                session.setNonce(nonce);
-            }
+            conn.getNonce().ifPresent(nonceHolder::setNonce);
 
             return conn.readJsonResponse();
         }
     }
 
     private static Map<String, ChallengeProvider> challengeMap() {
-        Map<String, ChallengeProvider> map = new HashMap<>();
+        var map = new HashMap<String, ChallengeProvider>();
 
         map.put(Dns01Challenge.TYPE, Dns01Challenge::new);
+        map.put(DnsAccount01Challenge.TYPE, DnsAccount01Challenge::new);
+        map.put(DnsPersist01Challenge.TYPE, DnsPersist01Challenge::new);
         map.put(Http01Challenge.TYPE, Http01Challenge::new);
         map.put(TlsAlpn01Challenge.TYPE, TlsAlpn01Challenge::new);
 
-        for (ChallengeProvider provider : ServiceLoader.load(ChallengeProvider.class)) {
-            ChallengeType typeAnno = provider.getClass().getAnnotation(ChallengeType.class);
+        for (var provider : ServiceLoader.load(ChallengeProvider.class)) {
+            var typeAnno = provider.getClass().getAnnotation(ChallengeType.class);
             if (typeAnno == null) {
                 throw new IllegalStateException("ChallengeProvider "
                         + provider.getClass().getName()
                         + " has no @ChallengeType annotation");
             }
-            String type = typeAnno.value();
+            var type = typeAnno.value();
             if (type == null || type.trim().isEmpty()) {
                 throw new IllegalStateException("ChallengeProvider "
                         + provider.getClass().getName()
@@ -120,16 +124,16 @@ public abstract class AbstractAcmeProvider implements AcmeProvider {
      * generic {@link Challenge} or {@link TokenChallenge} instances are created.
      * <p>
      * Custom provider implementations may override this method to provide challenges that
-     * are unique to the provider.
+     * are proprietary to the provider.
      */
     @Override
     public Challenge createChallenge(Login login, JSON data) {
         Objects.requireNonNull(login, "login");
         Objects.requireNonNull(data, "data");
 
-        String type = data.get("type").asString();
+        var type = data.get("type").asString();
 
-        ChallengeProvider constructor = CHALLENGES.get(type);
+        var constructor = CHALLENGES.get(type);
         if (constructor != null) {
             return constructor.create(login, data);
         }
@@ -142,12 +146,18 @@ public abstract class AbstractAcmeProvider implements AcmeProvider {
     }
 
     /**
-     * Creates a {@link HttpConnector}.
+     * Creates a {@link HttpConnector} with the given {@link NetworkSettings} and
+     * {@link HttpClient}.
      * <p>
      * Subclasses may override this method to configure the {@link HttpConnector}.
+     *
+     * @param settings The network settings to use
+     * @param httpClient The HTTP client to use
+     * @return A new {@link HttpConnector} instance
+     * @since 4.0.0
      */
-    protected HttpConnector createHttpConnector() {
-        return new HttpConnector();
+    protected HttpConnector createHttpConnector(NetworkSettings settings, HttpClient httpClient) {
+        return new HttpConnector(settings, httpClient);
     }
 
 }

@@ -12,6 +12,7 @@ These criteria must be met for a successful pull request:
 * Integration tests should run successfully, unless there is a good reason (e.g. waiting for a pending change in Pebble).
 * Your commits follow the [git commit](#git-commits) guide.
 * You accept that your code is distributed under the terms of [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0).
+* You confirm that you did not use AI based code generators like GitHub Copilot for your contribution.
 
 ## Style Guide
 
@@ -42,7 +43,7 @@ Good programming does not end with a clean source code, but should have pretty c
 * Always put separate concerns into separate commits.
 * If you have interim commits in your history, squash them with an interactive rebase before sending the pull request.
 * Use present tense and imperative mood in commit messages ("fix bug #1234", not "fixed bug #1234").
-* Always give meaningful commit messages (not just "bugfix").
+* Always give meaningful commit messages (not just "bug fix").
 * The commit message must be concise and should not exceed 50 characters. Further explanations may follow in subsequent lines, with an empty line as separator.
 * Commits must compile and must not break unit tests.
 * Do not commit IDE generated files and directories (like `.project` or `.idea`).

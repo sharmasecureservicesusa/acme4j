@@ -13,24 +13,24 @@
  */
 package org.shredzone.acme4j;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.junit.Assert.fail;
+import static net.javacrumbs.jsonunit.assertj.JsonAssertions.assertThatJson;
+import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.shredzone.acme4j.toolbox.AcmeUtils.parseTimestamp;
 import static org.shredzone.acme4j.toolbox.TestUtils.getJSON;
 import static org.shredzone.acme4j.toolbox.TestUtils.url;
-import static uk.co.datumedge.hamcrest.json.SameJSONAs.sameJSONAs;
 
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Arrays;
 
-import org.junit.Test;
+import org.assertj.core.api.AutoCloseableSoftAssertions;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.connector.Resource;
-import org.shredzone.acme4j.exception.AcmeException;
+import org.shredzone.acme4j.exception.AcmeNotSupportedException;
 import org.shredzone.acme4j.provider.TestableConnectionProvider;
 import org.shredzone.acme4j.toolbox.JSON;
 import org.shredzone.acme4j.toolbox.JSONBuilder;
@@ -49,15 +49,15 @@ public class OrderBuilderTest {
      */
     @Test
     public void testOrderCertificate() throws Exception {
-        Instant notBefore = parseTimestamp("2016-01-01T00:00:00Z");
-        Instant notAfter = parseTimestamp("2016-01-08T00:00:00Z");
+        var notBefore = parseTimestamp("2016-01-01T00:00:00Z");
+        var notAfter = parseTimestamp("2016-01-08T00:00:00Z");
 
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
             public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
-                assertThat(url, is(resourceUrl));
-                assertThat(claims.toString(), sameJSONAs(getJSON("requestOrderRequest").toString()));
-                assertThat(login, is(notNullValue()));
+                assertThat(url).isEqualTo(resourceUrl);
+                assertThatJson(claims.toString()).isEqualTo(getJSON("requestOrderRequest").toString());
+                assertThat(login).isNotNull();
                 return HttpURLConnection.HTTP_CREATED;
             }
 
@@ -72,24 +72,25 @@ public class OrderBuilderTest {
             }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
         provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
 
-        Account account = new Account(login);
-        Order order = account.newOrder()
+        var account = new Account(login, locationUrl);
+        var order = account.newOrder()
                         .domains("example.com", "www.example.com")
                         .domain("example.org")
                         .domains(Arrays.asList("m.example.com", "m.example.org"))
                         .identifier(Identifier.dns("d.example.com"))
                         .identifiers(Arrays.asList(
                                     Identifier.dns("d2.example.com"),
-                                    Identifier.ip(InetAddress.getByName("192.168.1.2"))))
+                                    Identifier.ip(InetAddress.getByName("192.0.2.2"))))
                         .notBefore(notBefore)
                         .notAfter(notAfter)
                         .create();
 
-        assertThat(order.getIdentifiers(), containsInAnyOrder(
+        try (var softly = new AutoCloseableSoftAssertions()) {
+            softly.assertThat(order.getIdentifiers()).containsExactlyInAnyOrder(
                         Identifier.dns("example.com"),
                         Identifier.dns("www.example.com"),
                         Identifier.dns("example.org"),
@@ -97,20 +98,31 @@ public class OrderBuilderTest {
                         Identifier.dns("m.example.org"),
                         Identifier.dns("d.example.com"),
                         Identifier.dns("d2.example.com"),
-                        Identifier.ip(InetAddress.getByName("192.168.1.2"))));
-        assertThat(order.getNotBefore(), is(parseTimestamp("2016-01-01T00:10:00Z")));
-        assertThat(order.getNotAfter(), is(parseTimestamp("2016-01-08T00:10:00Z")));
-        assertThat(order.getExpires(), is(parseTimestamp("2016-01-10T00:00:00Z")));
-        assertThat(order.getStatus(), is(Status.PENDING));
-        assertThat(order.isAutoRenewing(), is(false));
-        assertThat(order.getAutoRenewalStartDate(), is(nullValue()));
-        assertThat(order.getAutoRenewalEndDate(), is(nullValue()));
-        assertThat(order.getAutoRenewalLifetime(), is(nullValue()));
-        assertThat(order.getAutoRenewalLifetimeAdjust(), is(nullValue()));
-        assertThat(order.isAutoRenewalGetEnabled(), is(false));
-        assertThat(order.getLocation(), is(locationUrl));
-        assertThat(order.getAuthorizations(), is(notNullValue()));
-        assertThat(order.getAuthorizations().size(), is(2));
+                        Identifier.ip(InetAddress.getByName("192.0.2.2")));
+            softly.assertThat(order.getNotBefore().orElseThrow())
+                    .isEqualTo("2016-01-01T00:10:00Z");
+            softly.assertThat(order.getNotAfter().orElseThrow())
+                    .isEqualTo("2016-01-08T00:10:00Z");
+            softly.assertThat(order.getExpires().orElseThrow())
+                    .isEqualTo("2016-01-10T00:00:00Z");
+            softly.assertThat(order.getStatus()).isEqualTo(Status.PENDING);
+            softly.assertThat(order.isAutoRenewing()).isFalse();
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(order::getAutoRenewalStartDate);
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(order::getAutoRenewalEndDate);
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(order::getAutoRenewalLifetime);
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(order::getAutoRenewalLifetimeAdjust);
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(order::isAutoRenewalGetEnabled);
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(order::getProfile);
+            softly.assertThat(order.getLocation()).isEqualTo(locationUrl);
+            softly.assertThat(order.getAuthorizations()).isNotNull();
+            softly.assertThat(order.getAuthorizations()).hasSize(2);
+        }
 
         provider.close();
     }
@@ -120,17 +132,17 @@ public class OrderBuilderTest {
      */
     @Test
     public void testAutoRenewOrderCertificate() throws Exception {
-        Instant autoRenewStart = parseTimestamp("2018-01-01T00:00:00Z");
-        Instant autoRenewEnd = parseTimestamp("2019-01-01T00:00:00Z");
-        Duration validity = Duration.ofDays(7);
-        Duration predate = Duration.ofDays(6);
+        var autoRenewStart = parseTimestamp("2018-01-01T00:00:00Z");
+        var autoRenewEnd = parseTimestamp("2019-01-01T00:00:00Z");
+        var validity = Duration.ofDays(7);
+        var predate = Duration.ofDays(6);
 
-        TestableConnectionProvider provider = new TestableConnectionProvider() {
+        var provider = new TestableConnectionProvider() {
             @Override
             public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
-                assertThat(url, is(resourceUrl));
-                assertThat(claims.toString(), sameJSONAs(getJSON("requestAutoRenewOrderRequest").toString()));
-                assertThat(login, is(notNullValue()));
+                assertThat(url).isEqualTo(resourceUrl);
+                assertThatJson(claims.toString()).isEqualTo(getJSON("requestAutoRenewOrderRequest").toString());
+                assertThat(login).isNotNull();
                 return HttpURLConnection.HTTP_CREATED;
             }
 
@@ -145,13 +157,15 @@ public class OrderBuilderTest {
             }
         };
 
-        Login login = provider.createLogin();
+        var login = provider.createLogin();
 
-        provider.putMetadata("auto-renewal", JSON.empty());
+        provider.putMetadata("auto-renewal",JSON.parse(
+                "{\"allow-certificate-get\": true}"
+        ).toMap());
         provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
 
-        Account account = new Account(login);
-        Order order = account.newOrder()
+        var account = new Account(login, locationUrl);
+        var order = account.newOrder()
                         .domain("example.org")
                         .autoRenewal()
                         .autoRenewalStart(autoRenewStart)
@@ -161,16 +175,99 @@ public class OrderBuilderTest {
                         .autoRenewalEnableGet()
                         .create();
 
-        assertThat(order.getIdentifiers(), containsInAnyOrder(Identifier.dns("example.org")));
-        assertThat(order.getNotBefore(), is(nullValue()));
-        assertThat(order.getNotAfter(), is(nullValue()));
-        assertThat(order.isAutoRenewing(), is(true));
-        assertThat(order.getAutoRenewalStartDate(), is(autoRenewStart));
-        assertThat(order.getAutoRenewalEndDate(), is(autoRenewEnd));
-        assertThat(order.getAutoRenewalLifetime(), is(validity));
-        assertThat(order.getAutoRenewalLifetimeAdjust(), is(predate));
-        assertThat(order.isAutoRenewalGetEnabled(), is(true));
-        assertThat(order.getLocation(), is(locationUrl));
+        try (var softly = new AutoCloseableSoftAssertions()) {
+            softly.assertThat(order.getIdentifiers()).containsExactlyInAnyOrder(Identifier.dns("example.org"));
+            softly.assertThat(order.getNotBefore()).isEmpty();
+            softly.assertThat(order.getNotAfter()).isEmpty();
+            softly.assertThat(order.isAutoRenewing()).isTrue();
+            softly.assertThat(order.getAutoRenewalStartDate().orElseThrow()).isEqualTo(autoRenewStart);
+            softly.assertThat(order.getAutoRenewalEndDate()).isEqualTo(autoRenewEnd);
+            softly.assertThat(order.getAutoRenewalLifetime()).isEqualTo(validity);
+            softly.assertThat(order.getAutoRenewalLifetimeAdjust().orElseThrow()).isEqualTo(predate);
+            softly.assertThat(order.isAutoRenewalGetEnabled()).isTrue();
+            softly.assertThat(order.getLocation()).isEqualTo(locationUrl);
+        }
+
+        provider.close();
+    }
+
+    /**
+     * Test that a new {@link Order} with ancestor domain can be created.
+     */
+    @Test
+    public void testOrderCertificateWithAncestor() throws Exception {
+        var notBefore = parseTimestamp("2016-01-01T00:00:00Z");
+        var notAfter = parseTimestamp("2016-01-08T00:00:00Z");
+
+        var provider = new TestableConnectionProvider() {
+            @Override
+            public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
+                assertThat(url).isEqualTo(resourceUrl);
+                assertThatJson(claims.toString()).isEqualTo(getJSON("requestOrderRequestSub").toString());
+                assertThat(login).isNotNull();
+                return HttpURLConnection.HTTP_CREATED;
+            }
+
+            @Override
+            public JSON readJsonResponse() {
+                return getJSON("requestOrderResponseSub");
+            }
+
+            @Override
+            public URL getLocation() {
+                return locationUrl;
+            }
+        };
+
+        var login = provider.createLogin();
+
+        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+        provider.putMetadata("subdomainAuthAllowed", true);
+
+        var account = new Account(login, locationUrl);
+        var order = account.newOrder()
+                .identifier(Identifier.dns("foo.bar.example.com").withAncestorDomain("example.com"))
+                .notBefore(notBefore)
+                .notAfter(notAfter)
+                .create();
+
+        try (var softly = new AutoCloseableSoftAssertions()) {
+            softly.assertThat(order.getIdentifiers()).containsExactlyInAnyOrder(
+                    Identifier.dns("foo.bar.example.com"));
+            softly.assertThat(order.getNotBefore().orElseThrow())
+                    .isEqualTo("2016-01-01T00:10:00Z");
+            softly.assertThat(order.getNotAfter().orElseThrow())
+                    .isEqualTo("2016-01-08T00:10:00Z");
+            softly.assertThat(order.getExpires().orElseThrow())
+                    .isEqualTo("2016-01-10T00:00:00Z");
+            softly.assertThat(order.getStatus()).isEqualTo(Status.PENDING);
+            softly.assertThat(order.getLocation()).isEqualTo(locationUrl);
+            softly.assertThat(order.getAuthorizations()).isNotNull();
+            softly.assertThat(order.getAuthorizations()).hasSize(2);
+        }
+
+        provider.close();
+    }
+
+    /**
+     * Test that a new {@link Order} with ancestor domain fails if not supported.
+     */
+    @Test
+    public void testOrderCertificateWithAncestorFails() throws Exception {
+        var provider = new TestableConnectionProvider();
+
+        var login = provider.createLogin();
+
+        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+
+        assertThat(login.getSession().getMetadata().isSubdomainAuthAllowed()).isFalse();
+
+        var account = new Account(login, locationUrl);
+        assertThatExceptionOfType(AcmeNotSupportedException.class).isThrownBy(() ->
+                account.newOrder()
+                        .identifier(Identifier.dns("foo.bar.example.com").withAncestorDomain("example.com"))
+                        .create()
+        );
 
         provider.close();
     }
@@ -178,20 +275,22 @@ public class OrderBuilderTest {
     /**
      * Test that an auto-renewal {@link Order} cannot be created if unsupported by the CA.
      */
-    @Test(expected = AcmeException.class)
-    public void testAutoRenewOrderCertificateFails() throws Exception {
-        TestableConnectionProvider provider = new TestableConnectionProvider();
-        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+    @Test
+    public void testAutoRenewOrderCertificateFails() {
+        assertThrows(AcmeNotSupportedException.class, () -> {
+            var provider = new TestableConnectionProvider();
+            provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
 
-        Login login = provider.createLogin();
+            var login = provider.createLogin();
 
-        Account account = new Account(login);
-        account.newOrder()
-                        .domain("example.org")
-                        .autoRenewal()
-                        .create();
+            var account = new Account(login, locationUrl);
+            account.newOrder()
+                            .domain("example.org")
+                            .autoRenewal()
+                            .create();
 
-        provider.close();
+            provider.close();
+        });
     }
 
     /**
@@ -199,60 +298,202 @@ public class OrderBuilderTest {
      */
     @Test
     public void testAutoRenewNotMixed() throws Exception {
-        Instant someInstant = parseTimestamp("2018-01-01T00:00:00Z");
+        var someInstant = parseTimestamp("2018-01-01T00:00:00Z");
 
-        TestableConnectionProvider provider = new TestableConnectionProvider();
-        Login login = provider.createLogin();
+        var provider = new TestableConnectionProvider();
+        var login = provider.createLogin();
 
-        Account account = new Account(login);
+        var account = new Account(login, locationUrl);
 
-        try {
+        assertThrows(IllegalArgumentException.class, () -> {
             OrderBuilder ob = account.newOrder().autoRenewal();
             ob.notBefore(someInstant);
-            fail("accepted notBefore");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        }, "accepted notBefore");
 
-        try {
+        assertThrows(IllegalArgumentException.class, () -> {
             OrderBuilder ob = account.newOrder().autoRenewal();
             ob.notAfter(someInstant);
-            fail("accepted notAfter");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        }, "accepted notAfter");
 
-        try {
+        assertThrows(IllegalArgumentException.class, () -> {
             OrderBuilder ob = account.newOrder().notBefore(someInstant);
             ob.autoRenewal();
-            fail("accepted autoRenewal");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        }, "accepted autoRenewal");
 
-        try {
+        assertThrows(IllegalArgumentException.class, () -> {
             OrderBuilder ob = account.newOrder().notBefore(someInstant);
             ob.autoRenewalStart(someInstant);
-            fail("accepted autoRenewalStart");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        }, "accepted autoRenewalStart");
 
-        try {
+        assertThrows(IllegalArgumentException.class, () -> {
             OrderBuilder ob = account.newOrder().notBefore(someInstant);
             ob.autoRenewalEnd(someInstant);
-            fail("accepted autoRenewalEnd");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        }, "accepted autoRenewalEnd");
 
-        try {
+        assertThrows(IllegalArgumentException.class, () -> {
             OrderBuilder ob = account.newOrder().notBefore(someInstant);
             ob.autoRenewalLifetime(Duration.ofDays(7));
-            fail("accepted autoRenewalLifetime");
-        } catch (IllegalArgumentException ex) {
-            // expected
+        }, "accepted autoRenewalLifetime");
+
+        provider.close();
+    }
+
+    /**
+     * Test that a new profile {@link Order} can be created.
+     */
+    @Test
+    public void testProfileOrderCertificate() throws Exception {
+        var provider = new TestableConnectionProvider() {
+            @Override
+            public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
+                assertThat(url).isEqualTo(resourceUrl);
+                assertThatJson(claims.toString()).isEqualTo(getJSON("requestProfileOrderRequest").toString());
+                assertThat(login).isNotNull();
+                return HttpURLConnection.HTTP_CREATED;
+            }
+
+            @Override
+            public JSON readJsonResponse() {
+                return getJSON("requestProfileOrderResponse");
+            }
+
+            @Override
+            public URL getLocation() {
+                return locationUrl;
+            }
+        };
+
+        var login = provider.createLogin();
+
+        provider.putMetadata("profiles",JSON.parse(
+                "{\"classic\": \"The same profile you're accustomed to\"}"
+        ).toMap());
+        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+
+        var account = new Account(login, locationUrl);
+        var order = account.newOrder()
+                .domain("example.org")
+                .profile("classic")
+                .create();
+
+        try (var softly = new AutoCloseableSoftAssertions()) {
+            softly.assertThat(order.getProfile()).isEqualTo("classic");
         }
+
+        provider.close();
+    }
+
+    /**
+     * Test that a profile {@link Order} cannot be created if the profile is unsupported
+     * by the CA.
+     */
+    @Test
+    public void testUnsupportedProfileOrderCertificateFails() throws Exception {
+        var provider = new TestableConnectionProvider();
+        provider.putMetadata("profiles",JSON.parse(
+                "{\"classic\": \"The same profile you're accustomed to\"}"
+        ).toMap());
+        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+
+        var login = provider.createLogin();
+
+        var account = new Account(login, locationUrl);
+        assertThatExceptionOfType(AcmeNotSupportedException.class).isThrownBy(() -> {
+            account.newOrder()
+                    .domain("example.org")
+                    .profile("invalid")
+                    .create();
+        }).withMessage("Server does not support profile: invalid");
+        provider.close();
+    }
+
+    /**
+     * Test that a profile {@link Order} cannot be created if the feature is unsupported
+     * by the CA.
+     */
+    @Test
+    public void testProfileOrderCertificateFails() throws IOException {
+        var provider = new TestableConnectionProvider();
+        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+
+        var login = provider.createLogin();
+
+        var account = new Account(login, locationUrl);
+        assertThatExceptionOfType(AcmeNotSupportedException.class).isThrownBy(() -> {
+            account.newOrder()
+                    .domain("example.org")
+                    .profile("classic")
+                    .create();
+        }).withMessage("Server does not support profile");
+
+        provider.close();
+    }
+
+    /**
+     * Test that the ARI replaces field is set.
+     */
+    @Test
+    public void testARIReplaces() throws Exception {
+        var provider = new TestableConnectionProvider() {
+            @Override
+            public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
+                assertThat(url).isEqualTo(resourceUrl);
+                assertThatJson(claims.toString()).isEqualTo(getJSON("requestReplacesRequest").toString());
+                assertThat(login).isNotNull();
+                return HttpURLConnection.HTTP_CREATED;
+            }
+
+            @Override
+            public JSON readJsonResponse() {
+                return getJSON("requestReplacesResponse");
+            }
+
+            @Override
+            public URL getLocation() {
+                return locationUrl;
+            }
+        };
+
+        var login = provider.createLogin();
+
+        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+        provider.putTestResource(Resource.RENEWAL_INFO, resourceUrl);
+
+        var account = new Account(login, locationUrl);
+        account.newOrder()
+                .domain("example.org")
+                .replaces("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE")
+                .create();
+
+        provider.close();
+    }
+
+    /**
+     * Test that exception is thrown if the ARI replaces field is set but ARI is not
+     * supported.
+     */
+    @Test
+    public void testARIReplaceFails() throws Exception {
+        var provider = new TestableConnectionProvider() {
+            @Override
+            public int sendSignedRequest(URL url, JSONBuilder claims, Login login) {
+                fail("Request was sent");
+                return HttpURLConnection.HTTP_FORBIDDEN;
+            }
+        };
+
+        var login = provider.createLogin();
+
+        provider.putTestResource(Resource.NEW_ORDER, resourceUrl);
+
+        var account = new Account(login, locationUrl);
+        assertThatExceptionOfType(AcmeNotSupportedException.class).isThrownBy(() -> {
+                    account.newOrder()
+                            .domain("example.org")
+                            .replaces("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE")
+                            .create();
+                })
+                .withMessage("Server does not support renewal-information");
 
         provider.close();
     }

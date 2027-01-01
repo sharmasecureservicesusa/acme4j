@@ -14,8 +14,8 @@
 package org.shredzone.acme4j.connector;
 
 import java.net.URL;
-import java.security.KeyPair;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.Collection;
 import java.util.List;
@@ -34,7 +34,7 @@ import org.shredzone.acme4j.toolbox.JSONBuilder;
 public class DummyConnection implements Connection {
 
     @Override
-    public void resetNonce(Session session) throws AcmeException {
+    public void resetNonce(Session session) {
         throw new UnsupportedOperationException();
     }
 
@@ -44,12 +44,12 @@ public class DummyConnection implements Connection {
     }
 
     @Override
-    public int sendCertificateRequest(URL url, Login login) throws AcmeException {
+    public int sendCertificateRequest(URL url, Login login) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public int sendSignedPostAsGetRequest(URL url, Login login) throws AcmeException {
+    public int sendSignedPostAsGetRequest(URL url, Login login) {
         throw new UnsupportedOperationException();
     }
 
@@ -60,8 +60,7 @@ public class DummyConnection implements Connection {
     }
 
     @Override
-    public int sendSignedRequest(URL url, JSONBuilder claims, Session session, KeyPair keypair)
-                throws AcmeException {
+    public int sendSignedRequest(URL url, JSONBuilder claims, Session session, RequestSigner signer) {
         throw new UnsupportedOperationException();
     }
 
@@ -71,17 +70,17 @@ public class DummyConnection implements Connection {
     }
 
     @Override
-    public List<X509Certificate> readCertificates() throws AcmeException {
+    public List<X509Certificate> readCertificates() {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public void handleRetryAfter(String message) throws AcmeException {
+    public Optional<Instant> getRetryAfter() {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public String getNonce() {
+    public Optional<String> getNonce() {
         throw new UnsupportedOperationException();
     }
 

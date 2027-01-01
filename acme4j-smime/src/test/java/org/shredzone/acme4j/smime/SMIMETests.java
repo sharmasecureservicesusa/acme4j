@@ -17,20 +17,20 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.Properties;
 
-import javax.mail.Message;
-import javax.mail.MessagingException;
-import javax.mail.Session;
-import javax.mail.internet.InternetAddress;
-import javax.mail.internet.MimeMessage;
-
+import jakarta.mail.Message;
+import jakarta.mail.MessagingException;
+import jakarta.mail.Session;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.smime.challenge.EmailReply00Challenge;
 import org.shredzone.acme4j.toolbox.JSON;
@@ -48,7 +48,7 @@ public abstract class SMIMETests {
             + KEY_AUTHORIZATION + "\r\n"
             + "-----END ACME RESPONSE-----\r\n";
 
-    protected final Session mailSession = Session.getInstance(new Properties());
+    protected final Session mailSession = Session.getDefaultInstance(new Properties());
 
     /**
      * Safely generates an {@link InternetAddress} from the given email address.
@@ -66,10 +66,10 @@ public abstract class SMIMETests {
      *
      * @param name
      *         Name of the mock message to be read from the test resources.
-     * @return Mock {@link Message} that was created
+     * @return Mock {@link MimeMessage} that was created
      */
-    protected Message mockMessage(String name) {
-        try (InputStream in = SMIMETests.class.getResourceAsStream("/email/" + name + ".eml")) {
+    protected MimeMessage mockMessage(String name) {
+        try (var in = SMIMETests.class.getResourceAsStream("/email/" + name + ".eml")) {
             return new MimeMessage(mailSession, in);
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
@@ -82,7 +82,7 @@ public abstract class SMIMETests {
      * Returns a mock account key pair to be used for signing.
      */
     protected KeyPair mockAccountKey() {
-        try (Reader r = new InputStreamReader(
+        try (var r = new InputStreamReader(
                         SMIMETests.class.getResourceAsStream("/key.pem"),
                         StandardCharsets.UTF_8)) {
             return KeyPairUtils.readKeyPair(r);
@@ -95,8 +95,8 @@ public abstract class SMIMETests {
      * Returns a mock {@link Login} that can be used for signing.
      */
     protected Login mockLogin() {
-        Login login = mock(Login.class);
-        when(login.getKeyPair()).thenReturn(mockAccountKey());
+        var login = mock(Login.class);
+        when(login.getPublicKey()).thenReturn(mockAccountKey().getPublic());
         return login;
     }
 
@@ -123,6 +123,22 @@ public abstract class SMIMETests {
             return JSON.parse(SMIMETests.class.getResourceAsStream("/json/" + key + ".json"));
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
+        }
+    }
+
+    /**
+     * Reads a certificate from the given resource.
+     *
+     * @param name
+     *         Resource name of the certificate
+     * @return X509Certificate that was read
+     */
+    protected X509Certificate readCertificate(String name) throws IOException {
+        try (var in = SMIMETests.class.getResourceAsStream("/" + name + ".pem")) {
+            var cf = CertificateFactory.getInstance("X.509");
+            return (X509Certificate) cf.generateCertificate(in);
+        } catch (CertificateException ex) {
+            throw new IOException(ex);
         }
     }
 

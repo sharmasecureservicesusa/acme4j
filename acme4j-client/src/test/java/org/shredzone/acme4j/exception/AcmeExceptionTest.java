@@ -13,13 +13,11 @@
  */
 package org.shredzone.acme4j.exception;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.nullValue;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link AcmeException}.
@@ -28,27 +26,27 @@ public class AcmeExceptionTest {
 
     @Test
     public void testAcmeException() {
-        AcmeException ex = new AcmeException();
-        assertThat(ex.getMessage(), nullValue());
-        assertThat(ex.getCause(), nullValue());
+        var ex = new AcmeException();
+        assertThat(ex.getMessage()).isNull();
+        assertThat(ex.getCause()).isNull();
     }
 
     @Test
     public void testMessageAcmeException() {
-        String message = "Failure";
-        AcmeException ex = new AcmeException(message);
-        assertThat(ex.getMessage(), is(message));
-        assertThat(ex.getCause(), nullValue());
+        var message = "Failure";
+        var ex = new AcmeException(message);
+        assertThat(ex.getMessage()).isEqualTo(message);
+        assertThat(ex.getCause()).isNull();
     }
 
     @Test
     public void testCausedAcmeException() {
-        String message = "Failure";
-        IOException cause = new IOException("No network");
+        var message = "Failure";
+        var cause = new IOException("No network");
 
-        AcmeException ex = new AcmeException(message, cause);
-        assertThat(ex.getMessage(), is(message));
-        assertThat(ex.getCause(), is((Throwable) cause));
+        var ex = new AcmeException(message, cause);
+        assertThat(ex.getMessage()).isEqualTo(message);
+        assertThat(ex.getCause()).isEqualTo(cause);
     }
 
 }

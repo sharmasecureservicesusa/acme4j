@@ -13,18 +13,12 @@
  */
 package org.shredzone.acme4j.connector;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
+import static org.assertj.core.api.Assertions.assertThat;
 
-import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.time.Duration;
+import java.net.URI;
+import java.net.http.HttpClient;
 
-import org.junit.Test;
-import org.junit.experimental.categories.Category;
+import org.junit.jupiter.api.Test;
 
 /**
  * Unit tests for {@link HttpConnector}.
@@ -32,41 +26,22 @@ import org.junit.experimental.categories.Category;
 public class HttpConnectorTest {
 
     /**
-     * Test if a HTTP connection can be opened.
-     * <p>
-     * This is just a mock to check that the parameters are properly set.
+     * Test if a {@link java.net.http.HttpRequest.Builder} can be created and has proper
+     * default values.
      */
     @Test
-    public void testMockOpenConnection() {
-        NetworkSettings settings = new NetworkSettings();
-        settings.setTimeout(Duration.ofSeconds(50));
+    public void testRequestBuilderDefaultValues() throws Exception {
+        var url = URI.create("http://example.org:123/foo").toURL();
+        var settings = new NetworkSettings();
+        var httpClient = HttpClient.newBuilder().build();
 
-        HttpURLConnection conn = mock(HttpURLConnection.class);
+        var connector = new HttpConnector(settings, httpClient);
+        var request = connector.createRequestBuilder(url).build();
 
-        HttpConnector connector = new HttpConnector();
-        connector.configure(conn, settings);
-
-        verify(conn).setConnectTimeout(50000);
-        verify(conn).setReadTimeout(50000);
-        verify(conn).setUseCaches(false);
-        verify(conn).setRequestProperty("User-Agent", HttpConnector.defaultUserAgent());
-    }
-
-    /**
-     * Test if a HTTP connection can be opened.
-     * <p>
-     * This test requires a network connection. It should be excluded from automated
-     * builds.
-     */
-    @Test
-    @Category(HttpURLConnection.class)
-    public void testOpenConnection() throws IOException {
-        NetworkSettings settings = new NetworkSettings();
-        HttpConnector connector = new HttpConnector();
-        HttpURLConnection conn = connector.openConnection(new URL("http://example.com"), settings);
-        assertThat(conn, not(nullValue()));
-        conn.connect();
-        assertThat(conn.getResponseCode(), is(HttpURLConnection.HTTP_OK));
+        assertThat(request.uri().toString()).isEqualTo(url.toExternalForm());
+        assertThat(request.timeout().orElseThrow()).isEqualTo(settings.getTimeout());
+        assertThat(request.headers().firstValue("User-Agent").orElseThrow())
+                .isEqualTo(HttpConnector.defaultUserAgent());
     }
 
     /**
@@ -74,9 +49,23 @@ public class HttpConnectorTest {
      */
     @Test
     public void testUserAgent() {
-        String userAgent = HttpConnector.defaultUserAgent();
-        assertThat(userAgent.contains("acme4j/"), is(true));
-        assertThat(userAgent.contains("Java/"), is(true));
+        var userAgent = HttpConnector.defaultUserAgent();
+        assertThat(userAgent).contains("acme4j/");
+        assertThat(userAgent).contains("Java/");
+    }
+
+    /**
+     * Test that getHttpClient returns the HttpClient passed to the constructor.
+     */
+    @Test
+    public void testGetHttpClient() {
+        var settings = new NetworkSettings();
+        var httpClient = HttpClient.newBuilder().build();
+
+        var connector = new HttpConnector(settings, httpClient);
+
+        // Should return the same client instance that was passed in
+        assertThat(connector.getHttpClient()).isSameAs(httpClient);
     }
 
 }

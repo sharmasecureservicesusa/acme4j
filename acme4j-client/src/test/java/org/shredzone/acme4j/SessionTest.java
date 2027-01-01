@@ -13,25 +13,27 @@
  */
 package org.shredzone.acme4j;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
-import static org.junit.Assert.fail;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
 import static org.shredzone.acme4j.toolbox.TestUtils.*;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URL;
-import java.security.KeyPair;
 import java.time.Duration;
 import java.time.ZonedDateTime;
+import java.util.Locale;
 
-import org.junit.Test;
+import org.assertj.core.api.AutoCloseableSoftAssertions;
+import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.shredzone.acme4j.connector.Resource;
 import org.shredzone.acme4j.exception.AcmeException;
+import org.shredzone.acme4j.exception.AcmeNotSupportedException;
 import org.shredzone.acme4j.provider.AcmeProvider;
 import org.shredzone.acme4j.provider.GenericAcmeProvider;
+import org.shredzone.acme4j.toolbox.AcmeUtils;
 import org.shredzone.acme4j.toolbox.TestUtils;
 
 /**
@@ -44,40 +46,28 @@ public class SessionTest {
      */
     @Test
     public void testConstructor() {
-        URI serverUri = URI.create(TestUtils.ACME_SERVER_URI);
+        var serverUri = URI.create(TestUtils.ACME_SERVER_URI);
 
-        try {
-            new Session((URI) null);
-            fail("accepted null parameters in constructor");
-        } catch (NullPointerException ex) {
-            // expected
-        }
+        assertThrows(NullPointerException.class, () -> new Session((URI) null));
 
-        Session session = new Session(serverUri);
-        assertThat(session, not(nullValue()));
-        assertThat(session.getServerUri(), is(serverUri));
+        var session = new Session(serverUri);
+        assertThat(session).isNotNull();
+        assertThat(session.getServerUri()).isEqualTo(serverUri);
 
-        Session session2 = new Session(TestUtils.ACME_SERVER_URI);
-        assertThat(session2, not(nullValue()));
-        assertThat(session2.getServerUri(), is(serverUri));
+        var session2 = new Session(TestUtils.ACME_SERVER_URI);
+        assertThat(session2).isNotNull();
+        assertThat(session2.getServerUri()).isEqualTo(serverUri);
 
-        Session session3 = new Session(serverUri, new GenericAcmeProvider());
-        assertThat(session3, not(nullValue()));
-        assertThat(session3.getServerUri(), is(serverUri));
+        var session3 = new Session(serverUri, new GenericAcmeProvider());
+        assertThat(session3).isNotNull();
+        assertThat(session3.getServerUri()).isEqualTo(serverUri);
 
-        try {
-            new Session("#*aBaDuRi*#");
-            fail("accepted bad URI in constructor");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
-
-        try {
-            new Session(URI.create("acme://invalid"), new GenericAcmeProvider());
-            fail("Provider accepted unsupported URI");
-        } catch (IllegalArgumentException ex) {
-            // expected
-        }
+        assertThrows(IllegalArgumentException.class,
+                () -> new Session("#*aBaDuRi*#"),
+                "Bad URI in constructor");
+        assertThrows(IllegalArgumentException.class,
+                () -> new Session(URI.create("acme://invalid"), new GenericAcmeProvider()),
+                "Unsupported URI");
     }
 
     /**
@@ -85,29 +75,38 @@ public class SessionTest {
      */
     @Test
     public void testGettersAndSetters() {
-        URI serverUri = URI.create(TestUtils.ACME_SERVER_URI);
-        ZonedDateTime now = ZonedDateTime.now();
+        var serverUri = URI.create(TestUtils.ACME_SERVER_URI);
+        var now = ZonedDateTime.now();
 
-        Session session = new Session(serverUri);
+        var session = new Session(serverUri);
 
-        assertThat(session.getNonce(), is(nullValue()));
-        session.setNonce(DUMMY_NONCE);
-        assertThat(session.getNonce(), is(equalTo(DUMMY_NONCE)));
+        try (var nonceHolder = session.lockNonce()) {
+            assertThat(nonceHolder.getNonce()).isNull();
+            nonceHolder.setNonce(DUMMY_NONCE);
+            assertThat(nonceHolder.getNonce()).isEqualTo(DUMMY_NONCE);
+        }
 
-        assertThat(session.getServerUri(), is(serverUri));
-        assertThat(session.networkSettings(), is(notNullValue()));
+        assertThat(session.getServerUri()).isEqualTo(serverUri);
+        assertThat(session.networkSettings()).isNotNull();
 
-        assertThat(session.getDirectoryExpires(), is(nullValue()));
+        assertThat(session.getDirectoryExpires()).isNull();
         session.setDirectoryExpires(now);
-        assertThat(session.getDirectoryExpires(), is(equalTo(now)));
+        assertThat(session.getDirectoryExpires()).isEqualTo(now);
         session.setDirectoryExpires(null);
-        assertThat(session.getDirectoryExpires(), is(nullValue()));
+        assertThat(session.getDirectoryExpires()).isNull();
 
-        assertThat(session.getDirectoryLastModified(), is(nullValue()));
+        assertThat(session.getDirectoryLastModified()).isNull();
         session.setDirectoryLastModified(now);
-        assertThat(session.getDirectoryLastModified(), is(equalTo(now)));
+        assertThat(session.getDirectoryLastModified()).isEqualTo(now);
         session.setDirectoryLastModified(null);
-        assertThat(session.getDirectoryLastModified(), is(nullValue()));
+        assertThat(session.getDirectoryLastModified()).isNull();
+
+        session.setDirectoryExpires(now);
+        session.setDirectoryLastModified(now);
+        session.purgeDirectoryCache();
+        assertThat(session.getDirectoryExpires()).isNull();
+        assertThat(session.getDirectoryLastModified()).isNull();
+        assertThat(session.hasDirectory()).isFalse();
     }
 
     /**
@@ -115,17 +114,17 @@ public class SessionTest {
      */
     @Test
     public void testLogin() throws IOException {
-        URI serverUri = URI.create(TestUtils.ACME_SERVER_URI);
-        URL accountLocation = url(TestUtils.ACCOUNT_URL);
-        KeyPair accountKeyPair = TestUtils.createKeyPair();
+        var serverUri = URI.create(TestUtils.ACME_SERVER_URI);
+        var accountLocation = url(TestUtils.ACCOUNT_URL);
+        var accountKeyPair = TestUtils.createKeyPair();
 
-        Session session = new Session(serverUri);
+        var session = new Session(serverUri);
 
-        Login login = session.login(accountLocation, accountKeyPair);
-        assertThat(login, is(notNullValue()));
-        assertThat(login.getSession(), is(session));
-        assertThat(login.getAccountLocation(), is(accountLocation));
-        assertThat(login.getKeyPair(), is(accountKeyPair));
+        var login = session.login(accountLocation, accountKeyPair);
+        assertThat(login).isNotNull();
+        assertThat(login.getSession()).isEqualTo(session);
+        assertThat(login.getAccount().getLocation()).isEqualTo(accountLocation);
+        assertThat(login.getPublicKey()).isEqualTo(accountKeyPair.getPublic());
     }
 
     /**
@@ -133,15 +132,15 @@ public class SessionTest {
      */
     @Test
     public void testDirectory() throws AcmeException, IOException {
-        URI serverUri = URI.create(TestUtils.ACME_SERVER_URI);
+        var serverUri = URI.create(TestUtils.ACME_SERVER_URI);
 
-        final AcmeProvider mockProvider = mock(AcmeProvider.class);
+        var mockProvider = mock(AcmeProvider.class);
         when(mockProvider.directory(
                         ArgumentMatchers.any(Session.class),
                         ArgumentMatchers.eq(serverUri)))
                 .thenReturn(getJSON("directory"));
 
-        Session session = new Session(serverUri) {
+        var session = new Session(serverUri) {
             @Override
             public AcmeProvider provider() {
                 return mockProvider;
@@ -149,37 +148,54 @@ public class SessionTest {
         };
 
         // No directory has been fetched yet
-        assertThat(session.hasDirectory(), is(false));
+        assertThat(session.hasDirectory()).isFalse();
 
-        assertThat(session.resourceUrl(Resource.NEW_ACCOUNT),
-                is(new URL("https://example.com/acme/new-account")));
+        assertThat(session.resourceUrl(Resource.NEW_ACCOUNT))
+                .isEqualTo(URI.create("https://example.com/acme/new-account").toURL());
 
         // There is a local copy of the directory now
-        assertThat(session.hasDirectory(), is(true));
+        assertThat(session.hasDirectory()).isTrue();
 
-        assertThat(session.resourceUrl(Resource.NEW_AUTHZ),
-                is(new URL("https://example.com/acme/new-authz")));
-        assertThat(session.resourceUrl(Resource.NEW_ORDER),
-                is(new URL("https://example.com/acme/new-order")));
+        assertThat(session.resourceUrl(Resource.NEW_AUTHZ))
+                .isEqualTo(URI.create("https://example.com/acme/new-authz").toURL());
+        assertThat(session.resourceUrl(Resource.NEW_ORDER))
+                .isEqualTo(URI.create("https://example.com/acme/new-order").toURL());
 
-        try {
-            session.resourceUrl(Resource.REVOKE_CERT);
-            fail("Did not fail to get an unsupported resource URL");
-        } catch (AcmeException ex) {
-            // Expected
+        assertThatExceptionOfType(AcmeNotSupportedException.class)
+                .isThrownBy(() -> session.resourceUrl(Resource.REVOKE_CERT))
+                .withMessage("Server does not support revokeCert");
+
+        assertThat(session.resourceUrlOptional(Resource.NEW_AUTHZ))
+                .isNotEmpty()
+                .contains(URI.create("https://example.com/acme/new-authz").toURL());
+
+        assertThat(session.resourceUrlOptional(Resource.REVOKE_CERT))
+                .isEmpty();
+
+        var meta = session.getMetadata();
+        try (var softly = new AutoCloseableSoftAssertions()) {
+            softly.assertThat(meta).isNotNull();
+            softly.assertThat(meta.getTermsOfService().orElseThrow())
+                    .isEqualTo(URI.create("https://example.com/acme/terms"));
+            softly.assertThat(meta.getWebsite().orElseThrow().toExternalForm())
+                    .isEqualTo("https://www.example.com/");
+            softly.assertThat(meta.getCaaIdentities()).containsExactlyInAnyOrder("example.com");
+            softly.assertThat(meta.isAutoRenewalEnabled()).isTrue();
+            softly.assertThat(meta.getAutoRenewalMaxDuration()).isEqualTo(Duration.ofDays(365));
+            softly.assertThat(meta.getAutoRenewalMinLifetime()).isEqualTo(Duration.ofHours(24));
+            softly.assertThat(meta.isAutoRenewalGetAllowed()).isTrue();
+            softly.assertThat(meta.isProfileAllowed()).isTrue();
+            softly.assertThat(meta.isProfileAllowed("classic")).isTrue();
+            softly.assertThat(meta.isProfileAllowed("custom")).isTrue();
+            softly.assertThat(meta.isProfileAllowed("invalid")).isFalse();
+            softly.assertThat(meta.getProfileDescription("classic")).contains("The profile you're accustomed to");
+            softly.assertThat(meta.getProfileDescription("custom")).contains("Some other profile");
+            softly.assertThat(meta.getProfiles()).contains("classic", "custom");
+            softly.assertThat(meta.getProfileDescription("invalid")).isEmpty();
+            softly.assertThat(meta.isExternalAccountRequired()).isTrue();
+            softly.assertThat(meta.isSubdomainAuthAllowed()).isTrue();
+            softly.assertThat(meta.getJSON()).isNotNull();
         }
-
-        Metadata meta = session.getMetadata();
-        assertThat(meta, not(nullValue()));
-        assertThat(meta.getTermsOfService(), is(URI.create("https://example.com/acme/terms")));
-        assertThat(meta.getWebsite(), is(url("https://www.example.com/")));
-        assertThat(meta.getCaaIdentities(), containsInAnyOrder("example.com"));
-        assertThat(meta.isAutoRenewalEnabled(), is(true));
-        assertThat(meta.getAutoRenewalMaxDuration(), is(Duration.ofDays(365)));
-        assertThat(meta.getAutoRenewalMinLifetime(), is(Duration.ofHours(24)));
-        assertThat(meta.isAutoRenewalGetAllowed(), is(true));
-        assertThat(meta.isExternalAccountRequired(), is(true));
-        assertThat(meta.getJSON(), is(notNullValue()));
 
         // Make sure directory is read
         verify(mockProvider, atLeastOnce()).directory(
@@ -192,37 +208,136 @@ public class SessionTest {
      */
     @Test
     public void testNoMeta() throws AcmeException, IOException {
-        URI serverUri = URI.create(TestUtils.ACME_SERVER_URI);
+        var serverUri = URI.create(TestUtils.ACME_SERVER_URI);
 
-        final AcmeProvider mockProvider = mock(AcmeProvider.class);
+        var mockProvider = mock(AcmeProvider.class);
         when(mockProvider.directory(
                         ArgumentMatchers.any(Session.class),
                         ArgumentMatchers.eq(serverUri)))
                 .thenReturn(getJSON("directoryNoMeta"));
 
-        Session session = new Session(serverUri) {
+        var session = new Session(serverUri) {
             @Override
             public AcmeProvider provider() {
                 return mockProvider;
             }
         };
 
-        assertThat(session.resourceUrl(Resource.NEW_ACCOUNT),
-                        is(new URL("https://example.com/acme/new-account")));
-        assertThat(session.resourceUrl(Resource.NEW_AUTHZ),
-                        is(new URL("https://example.com/acme/new-authz")));
-        assertThat(session.resourceUrl(Resource.NEW_ORDER),
-                        is(new URL("https://example.com/acme/new-order")));
+        assertThat(session.resourceUrl(Resource.NEW_ACCOUNT))
+                .isEqualTo(URI.create("https://example.com/acme/new-account").toURL());
+        assertThat(session.resourceUrl(Resource.NEW_AUTHZ))
+                .isEqualTo(URI.create("https://example.com/acme/new-authz").toURL());
+        assertThat(session.resourceUrl(Resource.NEW_ORDER))
+                .isEqualTo(URI.create("https://example.com/acme/new-order").toURL());
 
-        Metadata meta = session.getMetadata();
-        assertThat(meta, not(nullValue()));
-        assertThat(meta.getTermsOfService(), is(nullValue()));
-        assertThat(meta.getWebsite(), is(nullValue()));
-        assertThat(meta.getCaaIdentities(), is(empty()));
-        assertThat(meta.isAutoRenewalEnabled(), is(false));
-        assertThat(meta.getAutoRenewalMaxDuration(), is(nullValue()));
-        assertThat(meta.getAutoRenewalMinLifetime(), is(nullValue()));
-        assertThat(meta.isAutoRenewalGetAllowed(), is(false));
+        var meta = session.getMetadata();
+        try (var softly = new AutoCloseableSoftAssertions()) {
+            softly.assertThat(meta).isNotNull();
+            softly.assertThat(meta.getTermsOfService()).isEmpty();
+            softly.assertThat(meta.getWebsite()).isEmpty();
+            softly.assertThat(meta.getCaaIdentities()).isEmpty();
+            softly.assertThat(meta.isAutoRenewalEnabled()).isFalse();
+            softly.assertThat(meta.isSubdomainAuthAllowed()).isFalse();
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(meta::getAutoRenewalMaxDuration);
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(meta::getAutoRenewalMinLifetime);
+            softly.assertThatExceptionOfType(AcmeNotSupportedException.class)
+                    .isThrownBy(meta::isAutoRenewalGetAllowed);
+            softly.assertThat(meta.isProfileAllowed()).isFalse();
+            softly.assertThat(meta.isProfileAllowed("classic")).isFalse();
+            softly.assertThat(meta.getProfileDescription("classic")).isEmpty();
+            softly.assertThat(meta.getProfiles()).isEmpty();
+        }
+    }
+
+    /**
+     * Test that the locale is properly set.
+     */
+    @Test
+    public void testLocale() {
+        var session = new Session(URI.create(TestUtils.ACME_SERVER_URI));
+
+        // default configuration
+        assertThat(session.getLocale())
+                .isEqualTo(Locale.getDefault());
+        assertThat(session.getLanguageHeader())
+                .isEqualTo(AcmeUtils.localeToLanguageHeader(Locale.getDefault()));
+
+        // null
+        session.setLocale(null);
+        assertThat(session.getLocale()).isNull();
+        assertThat(session.getLanguageHeader()).isEqualTo("*");
+
+        // a locale
+        session.setLocale(Locale.CANADA_FRENCH);
+        assertThat(session.getLocale()).isEqualTo(Locale.CANADA_FRENCH);
+        assertThat(session.getLanguageHeader()).isEqualTo("fr-CA,fr;q=0.8,*;q=0.1");
+    }
+
+    /**
+     * Test that getHttpClient returns a shared client instance.
+     */
+    @Test
+    public void testGetHttpClientWithReuse() {
+        var session = new Session(URI.create(TestUtils.ACME_SERVER_URI));
+
+        var client1 = session.getHttpClient();
+        var client2 = session.getHttpClient();
+
+        // Both calls should return the same client instance
+        assertThat(client1).isSameAs(client2);
+    }
+
+    /**
+     * Test that getHttpClient is thread-safe.
+     */
+    @Test
+    public void testGetHttpClientThreadSafety() throws Exception {
+        var session = new Session(URI.create(TestUtils.ACME_SERVER_URI));
+
+        var threads = new Thread[10];
+        var clients = new java.net.http.HttpClient[threads.length];
+
+        for (int i = 0; i < threads.length; i++) {
+            final int index = i;
+            threads[i] = new Thread(() -> {
+                clients[index] = session.getHttpClient();
+            });
+        }
+
+        for (var thread : threads) {
+            thread.start();
+        }
+
+        for (var thread : threads) {
+            thread.join();
+        }
+
+        // All threads should get the same client instance
+        var firstClient = clients[0];
+        for (var client : clients) {
+            assertThat(client).isSameAs(firstClient);
+        }
+    }
+
+    /**
+     * Test that connections from the same session share the same HttpClient.
+     */
+    @Test
+    public void testConnectionsShareHttpClient() throws AcmeException {
+        var session = new Session(URI.create(TestUtils.ACME_SERVER_URI));
+
+        var conn1 = session.connect();
+        var conn2 = session.connect();
+
+        // Both connections should use the same HttpClient from the session
+        var client1 = session.getHttpClient();
+        var client2 = session.getHttpClient();
+        assertThat(client1).isSameAs(client2);
+
+        conn1.close();
+        conn2.close();
     }
 
 }

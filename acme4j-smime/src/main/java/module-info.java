@@ -12,12 +12,15 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
  */
 
+/**
+ * This module is an add-on that provides S/MIME certificate features.
+ */
 module org.shredzone.acme4j.smime {
     requires org.shredzone.acme4j;
-    requires org.shredzone.acme4j.utils;
 
-    requires static javax.mail.api;
-    requires com.github.spotbugs.annotations;
+    requires transitive jakarta.mail;
+    requires static com.github.spotbugs.annotations;
+    requires org.bouncycastle.mail;
     requires org.bouncycastle.pkix;
     requires org.bouncycastle.provider;
 
@@ -25,6 +28,7 @@ module org.shredzone.acme4j.smime {
     exports org.shredzone.acme4j.smime.challenge;
     exports org.shredzone.acme4j.smime.csr;
     exports org.shredzone.acme4j.smime.email;
+    exports org.shredzone.acme4j.smime.exception;
 
     provides org.shredzone.acme4j.provider.ChallengeProvider
             with org.shredzone.acme4j.smime.challenge.EmailReply00ChallengeProvider;

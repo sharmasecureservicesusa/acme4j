@@ -13,13 +13,13 @@
  */
 package org.shredzone.acme4j.exception;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
+import java.io.Serial;
 import java.net.URL;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.shredzone.acme4j.AcmeResource;
 import org.shredzone.acme4j.Login;
 import org.shredzone.acme4j.toolbox.TestUtils;
@@ -33,21 +33,22 @@ public class AcmeLazyLoadingExceptionTest {
 
     @Test
     public void testAcmeLazyLoadingException() {
-        Login login = mock(Login.class);
-        AcmeResource resource = new TestResource(login, resourceUrl);
+        var login = mock(Login.class);
+        var resource = new TestResource(login, resourceUrl);
 
-        AcmeException cause = new AcmeException("Something went wrong");
+        var cause = new AcmeException("Something went wrong");
 
-        AcmeLazyLoadingException ex = new AcmeLazyLoadingException(resource, cause);
-        assertThat(ex, is(instanceOf(RuntimeException.class)));
-        assertThat(ex.getMessage(), containsString(resourceUrl.toString()));
-        assertThat(ex.getMessage(), containsString(TestResource.class.getSimpleName()));
-        assertThat(ex.getCause(), is(cause));
-        assertThat(ex.getType(), is(equalTo(TestResource.class)));
-        assertThat(ex.getLocation(), is(resourceUrl));
+        var ex = new AcmeLazyLoadingException(resource, cause);
+        assertThat(ex).isInstanceOf(RuntimeException.class);
+        assertThat(ex.getMessage()).contains(resourceUrl.toString());
+        assertThat(ex.getMessage()).contains(TestResource.class.getSimpleName());
+        assertThat(ex.getCause()).isEqualTo(cause);
+        assertThat(ex.getType()).isEqualTo(TestResource.class);
+        assertThat(ex.getLocation()).isEqualTo(resourceUrl);
     }
 
     private static class TestResource extends AcmeResource {
+        @Serial
         private static final long serialVersionUID = 1023419539450677538L;
 
         public TestResource(Login login, URL location) {

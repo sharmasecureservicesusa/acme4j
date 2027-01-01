@@ -14,24 +14,23 @@
 package org.shredzone.acme4j.smime.email;
 
 import static java.util.Objects.requireNonNull;
-import static javax.mail.Message.RecipientType.TO;
+import static jakarta.mail.Message.RecipientType.TO;
 import static org.shredzone.acme4j.smime.email.ResponseBodyGenerator.RESPONSE_BODY_TYPE;
 
-import javax.mail.Address;
-import javax.mail.Message;
-import javax.mail.MessagingException;
-import javax.mail.Session;
-import javax.mail.internet.InternetAddress;
-import javax.mail.internet.MimeMessage;
+import java.util.Properties;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
+import jakarta.mail.Address;
+import jakarta.mail.Message;
+import jakarta.mail.MessagingException;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 
 /**
  * A helper for creating an email response to the "challenge" email.
  * <p>
- * According to RFC-8823, the response email must have a DKIM or S/MIME signature. This is
- * <em>not</em> done by the response generator, because it is usually performed by the
- * outbound MTA.
+ * According to RFC-8823, the response email <em>must</em> be DKIM signed. This is
+ * <em>not</em> done by the response generator, but must be done by the outbound MTA.
  *
  * @see <a href="https://datatracker.ietf.org/doc/html/rfc8823">RFC 8823</a>
  * @since 2.12
@@ -93,7 +92,7 @@ public class ResponseGenerator {
      * Sets a {@link ResponseBodyGenerator} that is used for generating a response body.
      * <p>
      * Use this generator to individually style the email body, for example to use a
-     * multipart body. However be aware that the response mail is evaluated by a machine,
+     * multipart body. However, be aware that the response mail is evaluated by a machine,
      * and usually not read by humans, so the body should be designed as simple as
      * possible.
      * <p>
@@ -113,22 +112,34 @@ public class ResponseGenerator {
     /**
      * Generates the response email.
      * <p>
+     * A simple default mail session is used for generation.
+     *
+     * @return Generated {@link Message}.
+     * @since 2.16
+     */
+    public Message generateResponse() throws MessagingException {
+        return generateResponse(Session.getDefaultInstance(new Properties()));
+    }
+
+    /**
+     * Generates the response email.
+     * <p>
      * Note that according to RFC-8823, this message must have a valid DKIM or S/MIME
      * signature. This is <em>not</em> done here, but usually performed by the outbound
      * MTA.
      *
      * @param session
-     *         {@code javax.mail} {@link Session} to be used for this mail.
+     *         {@code jakarta.mail} {@link Session} to be used for this mail.
      * @return Generated {@link Message}.
      */
     public Message generateResponse(Session session) throws MessagingException {
-        Message response = new MimeMessage(requireNonNull(session, "session"));
+        var response = new MimeMessage(requireNonNull(session, "session"));
 
         response.setSubject("Re: ACME: " + processor.getToken1());
         response.setFrom(processor.getRecipient());
 
         if (!processor.getReplyTo().isEmpty()) {
-            for (InternetAddress rto : processor.getReplyTo()) {
+            for (var rto : processor.getReplyTo()) {
                 response.addRecipient(TO, rto);
             }
         } else {
@@ -139,9 +150,9 @@ public class ResponseGenerator {
             response.setHeader("In-Reply-To", processor.getMessageId().get());
         }
 
-        String wrappedAuth = processor.getAuthorization()
+        var wrappedAuth = processor.getAuthorization()
                 .replaceAll("(.{" + LINE_LENGTH + "})", "$1" + CRLF);
-        StringBuilder responseBody = new StringBuilder();
+        var responseBody = new StringBuilder();
         responseBody.append("-----BEGIN ACME RESPONSE-----").append(CRLF);
         responseBody.append(wrappedAuth);
         if (!wrappedAuth.endsWith(CRLF)) {
@@ -164,7 +175,7 @@ public class ResponseGenerator {
      */
     private void defaultBodyGenerator(Message response, String responseBody)
             throws MessagingException {
-        StringBuilder body = new StringBuilder();
+        var body = new StringBuilder();
         if (header != null) {
             body.append(header);
         }

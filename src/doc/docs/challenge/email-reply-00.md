@@ -5,7 +5,7 @@ The `email-reply-00` challenge permits to get end-user S/MIME certificates, as s
 The CA must support issuance of S/MIME certificates. _Let's Encrypt_ does not currently support it.
 
 !!! warning
-    The support of this challenge is **experimental**. The implementation is only unit tested for compliance with the RFC, but is not integration tested yet. There may be breaking changes in this part of the API in future releases.
+    The support of this challenge is **experimental**. The implementation is only unit tested for compliance with the RFC, but is not integration tested yet.
 
 ## Setup and Requirements
 
@@ -13,9 +13,8 @@ To use the S/MIME support, you need to:
 
 * add the `acme4j-smime` module to your list of dependencies
 * make sure that `BouncyCastleProvider` is added as security provider
-* add a `javax.mail` implementation to your classpath (e.g. the [JavaMail Reference Implementation](https://javaee.github.io/javamail/))
 
-[RFC 8823](https://tools.ietf.org/html/rfc8823) requires that the DKIM or S/MIME signature of incoming mails _must_ be checked. Outgoing mails _must_ have a valid DKIM or S/MIME signature. This is out of the scope of `acme4j-smime`, but is usually performed by a MTA.
+[RFC 8823](https://tools.ietf.org/html/rfc8823) requires that the DKIM or S/MIME signature of incoming mails _must_ be checked. Outgoing mails _must_ have a valid DKIM signature. Starting with v2.15, _acme4j_ is able to validate and sign S/MIME verification mails. DKIM is usually done by the MTA and thus out of the scope of `acme4j-smime`.
 
 ## Ordering
 
@@ -25,7 +24,7 @@ However, if `Identifier` objects are needed, use `EmailIdentifier.email()` to ge
 
 To generate a CSR, the module provides a `SMIMECSRBuilder` that works similar to the standard `CSRBuilder`, but accepts `EmailIdentifier` objects.
 
-With the `SMIMECSRBuilder.setKeyUsageType()`, the desired usage type of the S/MIME certificate can be selected. By default the certificate can be used both for encryption and signing. However this is just a proposal, and the CA is free to ignore it or return an error if the desired usage type is not supported.
+With the `SMIMECSRBuilder.setKeyUsageType()`, the desired usage type of the S/MIME certificate can be selected. By default, the certificate can be used both for encryption and signing. However, this is just a proposal, and the CA is free to ignore it or return an error if the desired usage type is not supported.
 
 ## Challenge and Response
 
@@ -50,7 +49,7 @@ After that, the `EmailReply00Challenge` is triggered. The CA now has a proof of 
 
 ## Response Helper
 
-The response process can be executed programatically, or even manually. To help with the process, `acme4j-smime` provides an `EmailProcessor` that helps you parsing the challenge email, and generate a matching response mail.
+The response process can be executed programmatically, or even manually. To help with the process, `acme4j-smime` provides an `EmailProcessor` that helps you to parse the challenge email, and generate a matching response mail.
 
 It is basically invoked like this:
 
@@ -58,9 +57,9 @@ It is basically invoked like this:
 Message               challengeMessage = // incoming challenge message from the CA
 EmailReply00Challenge challenge        = // challenge that is requested by the CA
 EmailIdentifier       identifier       = // email address to get the S/MIME cert for
-javax.mail.Session    mailSession      = // javax.mail session
+jakarta.mail.Session  mailSession      = // jakarta.mail session
 
-Message response = new EmailProcessor(challengeMessage)
+Message response = EmailProcessor.plainMessage(challengeMessage)
             .expectedIdentifier(identifier)
             .withChallenge(challenge)
             .respond()
@@ -70,4 +69,25 @@ Transport.send(response);   // send response to the CA
 challenge.trigger();        // trigger the challenge
 ```
 
-The `EmailProcessor` and the related `ResponseGenerator` offer more methods for validating and for customizing the response email.
+The `EmailProcessor` and the related `ResponseGenerator` offer more methods for validating and for customizing the response email, see [the autodocs](../acme4j-smime/apidocs/org.shredzone.acme4j.smime/module-summary.html).
+
+## Validating S/MIME Challenge E-Mails
+
+The `EmailProcessor` is able to validate challenge e-mails that were signed by the CA using S/MIME. To do so, invoke the processor like this:
+
+```java
+Message               challengeMessage = // incoming challenge message from the CA
+EmailReply00Challenge challenge        = // challenge that is requested by the CA
+EmailIdentifier       identifier       = // email address to get the S/MIME cert for
+
+Message response = EmailProcessor.signedMessage(challengeMessage)
+            .expectedIdentifier(identifier)
+            .withChallenge(challenge)
+            .respond()
+            .generateResponse();
+
+Transport.send(response);   // send response to the CA
+challenge.trigger();        // trigger the challenge
+```
+
+If you need more control of the signature verification process, you can use `EmailProcessor.builder()`. It is useful e.g. if you need to use a different trust store, or if your MTA has mangled the incoming message, so a relaxed verification is needed.
